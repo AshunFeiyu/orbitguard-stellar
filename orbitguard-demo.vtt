@@ -1,0 +1,109 @@
+WEBVTT
+
+1
+00:00:00.391 --> 00:00:04.102
+Autonomous AI agents are paying for APIs on Stellar but
+
+2
+00:00:04.115 --> 00:00:07.396
+giving an agent your master wallet key is a critical
+
+3
+00:00:07.409 --> 00:00:08.575
+security risk
+
+4
+00:00:09.237 --> 00:00:12.623
+OrbitGuard solves this at the protocol layer using a Soroban
+
+5
+00:00:12.636 --> 00:00:18.039
+Custom Account routing every token transfer and x402 call through
+
+6
+00:00:18.052 --> 00:00:18.879
+check auth
+
+7
+00:00:19.547 --> 00:00:24.071
+Your cold owner key or WebAuthn passkey stays offline while
+
+8
+00:00:24.091 --> 00:00:27.471
+each agent uses a gasless time-bounded session key
+
+9
+00:00:28.479 --> 00:00:33.095
+Our live console connects directly to Stellar Testnet RPC where
+
+10
+00:00:33.115 --> 00:00:36.858
+OrbitAccount currently protects ninety-five XLM in custody
+
+11
+00:00:37.517 --> 00:00:42.067
+The active agent session enforces a three XLM per-transaction cap
+
+12
+00:00:42.087 --> 00:00:46.377
+a five XLM rolling window budget and queues larger payouts
+
+13
+00:00:46.397 --> 00:00:47.954
+into a delayed timelock
+
+14
+00:00:48.969 --> 00:00:52.628
+Now let's test a prompt-injected agent attempting an unlimited
+
+15
+00:00:52.641 --> 00:00:55.200
+token approve backdoor to drain the treasury
+
+16
+00:00:55.871 --> 00:00:59.257
+Running preflight live against our deployed Testnet contract
+
+17
+00:00:59.270 --> 00:01:03.358
+returns OrbitError nineteen Token Function Forbidden halting the
+
+18
+00:01:03.358 --> 00:01:05.253
+attack with zero loss
+
+19
+00:01:06.304 --> 00:01:10.158
+Ten confirmed Stellar Testnet transactions verify gas-sponsored
+
+20
+00:01:10.171 --> 00:01:15.432
+x402 settlements direct token payouts and a tighten-only Guardian
+
+21
+00:01:15.445 --> 00:01:16.780
+emergency freeze
+
+22
+00:01:17.804 --> 00:01:23.611
+All nineteen Rust policy real Stellar Asset Contract and P-256
+
+23
+00:01:23.624 --> 00:01:27.856
+passkey tests pass with zero mock-auth shortcuts compiling to
+
+24
+00:01:27.869 --> 00:01:30.246
+thirty-four kilobytes of WebAssembly
+
+25
+00:01:30.946 --> 00:01:34.741
+Try the live Testnet console on GitHub Pages right now
+
+26
+00:01:34.761 --> 00:01:38.016
+or clone OrbitGuard and launch the full stack with a
+
+27
+00:01:38.030 --> 00:01:39.130
+single command
