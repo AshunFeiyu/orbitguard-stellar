@@ -917,12 +917,6 @@ export default function App() {
                 src={`${import.meta.env.BASE_URL}orbitguard-demo.mp4?v=3`}
                 type="video/mp4"
               />
-              <track
-                kind="subtitles"
-                srcLang="en"
-                label="English"
-                src={`${import.meta.env.BASE_URL}orbitguard-demo.vtt?v=3`}
-              />
               Your browser does not support embedded MP4 playback.
             </video>
           </section>
