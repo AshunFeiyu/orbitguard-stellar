@@ -1,0 +1,20 @@
+[package]
+name = "orbit-account"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "OrbitGuard Soroban Custom Account (__check_auth) AI Agent session-key & stablecoin treasury policy firewall"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+doctest = false
+
+[dependencies]
+soroban-sdk = { workspace = true }
+orbit-policy = { path = "../orbit-policy" }
+
+[dev-dependencies]
+soroban-sdk = { workspace = true, features = ["testutils"] }
+x402-merchant-demo = { path = "../x402-merchant-demo" }
+ed25519-dalek = { version = "2.1", default-features = false, features = ["alloc"] }
+p256 = { version = "0.13", default-features = false, features = ["ecdsa"] }

@@ -1,0 +1,13 @@
+{
+  "name": "orbitguard-agent-demo",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Live Stellar Testnet AI Agent x402 payment & adversarial firewall verification runner for OrbitGuard",
+  "scripts": {
+    "testnet:verify": "node src/run_agent_scenarios.mjs"
+  },
+  "dependencies": {
+    "@stellar/stellar-sdk": "^13.0.0"
+  }
+}

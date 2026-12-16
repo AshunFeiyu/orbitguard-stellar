@@ -1,0 +1,96 @@
+{
+  "timestamp": "2026-12-16T11:06:36.838Z",
+  "network": "testnet",
+  "rpcUrl": "https://soroban-testnet.stellar.org",
+  "contracts": {
+    "orbitAccountId": "CATWUIYLO232BUMKEW55DUAHJUSRXYSZSR6PC5NU4YKLVCJS6MDLL3AT",
+    "x402MerchantId": "CBZ7LVMOEIE7PQABLUT3RLNKUOD4XGMYBFZUONGNK6FVILTET4C3V7EC",
+    "nativeXlmSacId": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC"
+  },
+  "actors": {
+    "ownerPublicKeyHex": "712036de75d3e40dafcdb5aa19dafdbf5ec4688f83a0fd4991107edc199d9d8a",
+    "guardianAddress": "GCSFCIN2EK5EAURWMWD24TWYHQBBFOFKCG47XUNXGSOOCP7R7KHR3XIC",
+    "merchantTreasuryAddress": "GCF7RL4XHP5JPXFMRK3KQ5RMH4DLVGKWQN36G3EDUQVZLDDT25IFI7VM",
+    "agentSessionPubkeyHex": "a25ee6b2540a85f71ac58225860de59a93f4b164561057f8f7462e22898b443c",
+    "attackerAddress": "GDBYWRDZBGBCBIUZ4BWPGFNHRG2TX6Q6BP3EA6GR7G27PNUDFHYSCEP6"
+  },
+  "allowedTransactions": {
+    "upsertSession": {
+      "blocked": false,
+      "txHash": "74d31c24a2621f0e83869f6c56352748424f695e18fd7e80a6e9dba20bbba27b",
+      "ledger": 6279111,
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/74d31c24a2621f0e83869f6c56352748424f695e18fd7e80a6e9dba20bbba27b"
+    },
+    "x402MultiHopPay": {
+      "blocked": false,
+      "txHash": "ec95976292bcd8fe10e5c17908ae2750e049380b6758790ace83b653983c6a13",
+      "ledger": 6279113,
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/ec95976292bcd8fe10e5c17908ae2750e049380b6758790ace83b653983c6a13"
+    },
+    "directSacTransfer": {
+      "blocked": false,
+      "txHash": "09330b03bdb3137c12f97006b9d3c0cedffb0248072a70a77ca30a8be90e8d8e",
+      "ledger": 6279116,
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/09330b03bdb3137c12f97006b9d3c0cedffb0248072a70a77ca30a8be90e8d8e"
+    },
+    "proposeTimelock": {
+      "blocked": false,
+      "txHash": "3dfdb42d506ffd5114cfca07a9ce00e778524bf3afd264d266160df6a71e6c04",
+      "ledger": 6279120,
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/3dfdb42d506ffd5114cfca07a9ce00e778524bf3afd264d266160df6a71e6c04"
+    },
+    "guardianFreeze": {
+      "blocked": false,
+      "txHash": "e2bc103f34cefedda4f1f30d8f5cdb6efa1bac48242067b9d0868ac70f0a3e53",
+      "ledger": 6279122,
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/e2bc103f34cefedda4f1f30d8f5cdb6efa1bac48242067b9d0868ac70f0a3e53"
+    },
+    "ownerUnfreeze": {
+      "blocked": false,
+      "txHash": "d090a3999c0f29e92ed95d1848d97d24249c9e1fa776f929f911ed0c46c6f8e4",
+      "ledger": 6279125,
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/d090a3999c0f29e92ed95d1848d97d24249c9e1fa776f929f911ed0c46c6f8e4"
+    }
+  },
+  "blockedAttacks": {
+    "selfEscalation": {
+      "blocked": true,
+      "expectedErrorCode": 17,
+      "rpcError": "HostError: Error(Auth, InvalidAction) [OrbitError #17]",
+      "ledger": 6279116
+    },
+    "sacApproveHijack": {
+      "blocked": true,
+      "expectedErrorCode": 19,
+      "rpcError": "HostError: Error(Auth, InvalidAction) [OrbitError #19]",
+      "ledger": 6279117
+    },
+    "unlistedRecipient": {
+      "blocked": true,
+      "expectedErrorCode": 24,
+      "rpcError": "HostError: Error(Auth, InvalidAction) [OrbitError #24]",
+      "ledger": 6279118
+    },
+    "exceedsTimelockThreshold": {
+      "blocked": true,
+      "expectedErrorCode": 25,
+      "rpcError": "HostError: Error(Auth, InvalidAction) [OrbitError #25]",
+      "ledger": 6279118
+    },
+    "frozenAccountHalt": {
+      "blocked": true,
+      "expectedErrorCode": 10,
+      "rpcError": "HostError: Error(Auth, InvalidAction) [OrbitError #10]",
+      "ledger": 6279123
+    }
+  },
+  "finalVerification": {
+    "startBalanceStroops": "975000000",
+    "endBalanceStroops": "950000000",
+    "exactAuthorizedSpendStroops": "25000000",
+    "unauthorizedLossStroops": "0",
+    "activeSessionsCount": 1,
+    "queuedTimelocksCount": 1,
+    "auditTrailEntries": 11
+  }
+}

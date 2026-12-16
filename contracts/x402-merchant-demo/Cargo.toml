@@ -1,0 +1,16 @@
+[package]
+name = "x402-merchant-demo"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Demo x402 / Machine Payments Protocol merchant contract for OrbitGuard multi-hop auth-tree verification"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+doctest = false
+
+[dependencies]
+soroban-sdk = { workspace = true }
+
+[dev-dependencies]
+soroban-sdk = { workspace = true, features = ["testutils"] }

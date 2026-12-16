@@ -1,0 +1,28 @@
+# Build & test outputs
+/target/
+**/test_snapshots/
+**/*.rs.bk
+
+# Local Cargo mirror config (machine-local only, never committed)
+/.cargo/
+
+# Node / Frontend
+node_modules/
+dist/
+.vite/
+
+# Local secrets & ephemeral keys (never commit secret keys!)
+.env
+.env.local
+*.secret
+*.key
+.stellar/
+.stellar-cli/
+
+# Internal local workspace briefs (kept locally, excluded from public repo)
+/TASK_BRIEF.md
+/ARCHITECTURE_PLAN.md
+/DORAHACKS_SUBMISSION.md
+
+# OS files
+.DS_Store
