@@ -2,6 +2,11 @@
 
 **Soroban Custom Account (`__check_auth`) Session-Key & Treasury Policy Firewall for AI Agents**
 
+- **Live Interactive Testnet Console**: https://ashunfeiyu.github.io/orbitguard-stellar/
+- **90-Second HD Technical Walkthrough Video**: https://ashunfeiyu.github.io/orbitguard-stellar/demo.html (direct MP4: [Release `v1.0.0` `orbitguard-demo.mp4`](https://github.com/AshunFeiyu/orbitguard-stellar/releases/download/v1.0.0/orbitguard-demo.mp4))
+
+[![OrbitGuard 90-Second Technical Walkthrough](./web/public/orbitguard-poster.png)](https://ashunfeiyu.github.io/orbitguard-stellar/demo.html)
+
 OrbitGuard is a protocol-native smart account and spending firewall on Stellar Soroban. Instead of handing an autonomous AI agent a raw `G...` Ed25519 private key with unrestricted access to stablecoin or XLM balances, OrbitGuard holds funds inside a Soroban Custom Account (`C...`) and inspects the full `Vec<Context>` authorization tree inside `__check_auth` before any Stellar Asset Contract (SAC) token movement or `x402` / Machine Payments Protocol (MPP) sub-invocation executes.
 
 ---

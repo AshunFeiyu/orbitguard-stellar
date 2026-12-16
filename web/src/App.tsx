@@ -14,7 +14,7 @@ import {
   type LiveDashboardData,
 } from './lib/sorobanRpc';
 
-type TabKey = 'telemetry' | 'attack_lab' | 'transactions';
+type TabKey = 'telemetry' | 'attack_lab' | 'transactions' | 'walkthrough';
 
 interface ScenarioReport {
   timestamp?: string;
@@ -103,7 +103,7 @@ export default function App() {
 
   useEffect(() => {
     refreshTestnetState();
-    fetch('/testnet_scenarios.json')
+    fetch(`${import.meta.env.BASE_URL}testnet_scenarios.json`)
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
         if (data) setReport(data);
@@ -272,6 +272,15 @@ export default function App() {
                 onClick={() => setActiveTab('transactions')}
               >
                 Verified Testnet proofs
+              </button>
+              <button
+                type="button"
+                role="tab"
+                className="tab-option"
+                aria-selected={activeTab === 'walkthrough'}
+                onClick={() => setActiveTab('walkthrough')}
+              >
+                90s video walkthrough
               </button>
             </div>
 
@@ -873,6 +882,44 @@ export default function App() {
   -- get_snapshot`}</pre>
             </section>
           </>
+        )}
+
+        {activeTab === 'walkthrough' && (
+          <section className="section-block">
+            <h2>90-second technical walkthrough</h2>
+            <p
+              style={{
+                marginTop: 0,
+                marginBottom: '1rem',
+                fontSize: 'var(--text-body)',
+                color: 'var(--ink-muted)',
+                maxWidth: '65ch',
+              }}
+            >
+              End-to-end demonstration of Soroban __check_auth policy
+              enforcement, live Stellar Testnet SAC custody, multi-hop x402
+              settlements, and zero-loss attack rejection.
+            </p>
+            <video
+              controls
+              preload="metadata"
+              poster={`${import.meta.env.BASE_URL}orbitguard-poster.png`}
+              style={{
+                width: '100%',
+                maxWidth: '960px',
+                borderRadius: '8px',
+                border: '1px solid var(--border-line)',
+                backgroundColor: '#0b1220',
+                display: 'block',
+              }}
+            >
+              <source
+                src={`${import.meta.env.BASE_URL}orbitguard-demo.mp4`}
+                type="video/mp4"
+              />
+              Your browser does not support embedded MP4 playback.
+            </video>
+          </section>
         )}
       </main>
     </div>

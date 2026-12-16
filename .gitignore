@@ -10,6 +10,7 @@
 node_modules/
 dist/
 .vite/
+/web/public/orbitguard-demo.mp4
 
 # Local secrets & ephemeral keys (never commit secret keys!)
 .env
