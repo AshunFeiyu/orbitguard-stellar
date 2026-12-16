@@ -903,7 +903,7 @@ export default function App() {
             <video
               controls
               preload="metadata"
-              poster={`${import.meta.env.BASE_URL}orbitguard-poster.png`}
+              poster={`${import.meta.env.BASE_URL}orbitguard-poster.png?v=3`}
               style={{
                 width: '100%',
                 maxWidth: '960px',
@@ -914,15 +914,14 @@ export default function App() {
               }}
             >
               <source
-                src={`${import.meta.env.BASE_URL}orbitguard-demo.mp4`}
+                src={`${import.meta.env.BASE_URL}orbitguard-demo.mp4?v=3`}
                 type="video/mp4"
               />
               <track
                 kind="subtitles"
                 srcLang="en"
                 label="English"
-                src={`${import.meta.env.BASE_URL}orbitguard-demo.vtt`}
-                default
+                src={`${import.meta.env.BASE_URL}orbitguard-demo.vtt?v=3`}
               />
               Your browser does not support embedded MP4 playback.
             </video>

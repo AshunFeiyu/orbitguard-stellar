@@ -1,62 +1,109 @@
 WEBVTT
 
 1
-00:00:00.350 --> 00:00:11.594
-AI agents need autonomous payments on Stellar, but giving an agent your master wallet key is a critical risk.
+00:00:00.391 --> 00:00:04.102
+Autonomous AI agents are paying for APIs on Stellar but
 
 2
-00:00:11.834 --> 00:00:25.646
-OrbitGuard uses a Soroban Custom Account so every SAC token call and x402 sub-invocation passes through __check_auth.
+00:00:04.115 --> 00:00:07.396
+giving an agent your master wallet key is a critical
 
 3
-00:00:25.886 --> 00:00:36.386
-Cold Owner keys (Ed25519 + WebAuthn Passkey) stay offline; agents get gasless, TTL-bounded session keys.
+00:00:07.409 --> 00:00:08.575
+security risk
 
 4
-00:00:37.056 --> 00:00:49.524
-Live Stellar Testnet RPC telemetry: OrbitAccount CATWUIYLO...6MDLL3AT holds 95.00 XLM in protected custody.
+00:00:09.237 --> 00:00:12.623
+OrbitGuard solves this at the protocol layer using a Soroban
 
 5
-00:00:49.764 --> 00:01:02.736
-x402_bot session enforces 3.00 XLM per-tx cap, 5.00 XLM rolling 120-ledger budget, and mandatory TTL expiry.
+00:00:12.636 --> 00:00:18.039
+Custom Account routing every token transfer and x402 call through
 
 6
-00:01:02.976 --> 00:01:13.956
-Outflows above 2.50 XLM cannot settle instantly; Proposal #1 (25.00 XLM) is safely queued in an on-chain Timelock.
+00:00:18.052 --> 00:00:18.879
+check auth
 
 7
-00:01:14.626 --> 00:01:23.254
-Testing a prompt-injected attack: agent signs SAC.approve(attacker, 900 XLM) to bypass transfer caps.
+00:00:19.547 --> 00:00:24.071
+Your cold owner key or WebAuthn passkey stays offline while
 
 8
-00:01:23.494 --> 00:01:34.162
-Clicking Verify Preflight executes simulate_session_check live against our deployed Stellar Testnet contract.
+00:00:24.091 --> 00:00:27.471
+each agent uses a gasless time-bounded session key
 
 9
-00:01:34.402 --> 00:01:46.294
-Live Testnet verdict: BLOCKED Error(Contract, #19) TokenFunctionForbidden — 0 stroops leave custody.
+00:00:28.479 --> 00:00:33.095
+Our live console connects directly to Stellar Testnet RPC where
 
 10
-00:01:46.964 --> 00:01:55.952
-Backed by 10 confirmed Stellar Testnet transactions and 5 live adversarial firewall blocks.
+00:00:33.115 --> 00:00:36.858
+OrbitAccount currently protects ninety-five XLM in custody
 
 11
-00:01:56.192 --> 00:02:06.356
-Verified flows include gas-sponsored 2-hop x402 settlements, direct SAC transfers, and Guardian circuit breakers.
+00:00:37.517 --> 00:00:42.067
+The active agent session enforces a three XLM per-transaction cap
 
 12
-00:02:06.596 --> 00:02:18.080
-Guardians can freeze or revoke in emergencies, but can never spend or unfreeze — preventing both theft and deadlock.
+00:00:42.087 --> 00:00:46.377
+a five XLM rolling window budget and queues larger payouts
 
 13
-00:02:18.750 --> 00:02:33.066
-19/19 Rust unit & real SAC integration tests pass with real XDR signing and WebAuthn P-256 verification.
+00:00:46.397 --> 00:00:47.954
+into a delayed timelock
 
 14
-00:02:33.306 --> 00:02:40.254
-Optimized wasm32v1-none release artifact: orbit_account.wasm (34,386 bytes, 21 exported functions).
+00:00:48.969 --> 00:00:52.628
+Now let's test a prompt-injected agent attempting an unlimited
 
 15
-00:02:40.494 --> 00:02:49.434
-Try the live console at ashunfeiyu.github.io/orbitguard-stellar or run ./scripts/run_demo.sh locally.
+00:00:52.641 --> 00:00:55.200
+token approve backdoor to drain the treasury
 
+16
+00:00:55.871 --> 00:00:59.257
+Running preflight live against our deployed Testnet contract
+
+17
+00:00:59.270 --> 00:01:03.358
+returns OrbitError nineteen Token Function Forbidden halting the
+
+18
+00:01:03.358 --> 00:01:05.253
+attack with zero loss
+
+19
+00:01:06.304 --> 00:01:10.158
+Ten confirmed Stellar Testnet transactions verify gas-sponsored
+
+20
+00:01:10.171 --> 00:01:15.432
+x402 settlements direct token payouts and a tighten-only Guardian
+
+21
+00:01:15.445 --> 00:01:16.780
+emergency freeze
+
+22
+00:01:17.804 --> 00:01:23.611
+All nineteen Rust policy real Stellar Asset Contract and P-256
+
+23
+00:01:23.624 --> 00:01:27.856
+passkey tests pass with zero mock-auth shortcuts compiling to
+
+24
+00:01:27.869 --> 00:01:30.246
+thirty-four kilobytes of WebAssembly
+
+25
+00:01:30.946 --> 00:01:34.741
+Try the live Testnet console on GitHub Pages right now
+
+26
+00:01:34.761 --> 00:01:38.016
+or clone OrbitGuard and launch the full stack with a
+
+27
+00:01:38.030 --> 00:01:39.130
+single command
