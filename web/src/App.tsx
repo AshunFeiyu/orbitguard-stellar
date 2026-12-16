@@ -919,7 +919,7 @@ export default function App() {
               />
               <track
                 kind="subtitles"
-                srclang="en"
+                srcLang="en"
                 label="English"
                 src={`${import.meta.env.BASE_URL}orbitguard-demo.vtt`}
                 default
