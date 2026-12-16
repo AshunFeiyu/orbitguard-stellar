@@ -1,0 +1,62 @@
+WEBVTT
+
+1
+00:00:00.350 --> 00:00:11.594
+AI agents need autonomous payments on Stellar, but giving an agent your master wallet key is a critical risk.
+
+2
+00:00:11.834 --> 00:00:25.646
+OrbitGuard uses a Soroban Custom Account so every SAC token call and x402 sub-invocation passes through __check_auth.
+
+3
+00:00:25.886 --> 00:00:36.386
+Cold Owner keys (Ed25519 + WebAuthn Passkey) stay offline; agents get gasless, TTL-bounded session keys.
+
+4
+00:00:37.056 --> 00:00:49.524
+Live Stellar Testnet RPC telemetry: OrbitAccount CATWUIYLO...6MDLL3AT holds 95.00 XLM in protected custody.
+
+5
+00:00:49.764 --> 00:01:02.736
+x402_bot session enforces 3.00 XLM per-tx cap, 5.00 XLM rolling 120-ledger budget, and mandatory TTL expiry.
+
+6
+00:01:02.976 --> 00:01:13.956
+Outflows above 2.50 XLM cannot settle instantly; Proposal #1 (25.00 XLM) is safely queued in an on-chain Timelock.
+
+7
+00:01:14.626 --> 00:01:23.254
+Testing a prompt-injected attack: agent signs SAC.approve(attacker, 900 XLM) to bypass transfer caps.
+
+8
+00:01:23.494 --> 00:01:34.162
+Clicking Verify Preflight executes simulate_session_check live against our deployed Stellar Testnet contract.
+
+9
+00:01:34.402 --> 00:01:46.294
+Live Testnet verdict: BLOCKED Error(Contract, #19) TokenFunctionForbidden — 0 stroops leave custody.
+
+10
+00:01:46.964 --> 00:01:55.952
+Backed by 10 confirmed Stellar Testnet transactions and 5 live adversarial firewall blocks.
+
+11
+00:01:56.192 --> 00:02:06.356
+Verified flows include gas-sponsored 2-hop x402 settlements, direct SAC transfers, and Guardian circuit breakers.
+
+12
+00:02:06.596 --> 00:02:18.080
+Guardians can freeze or revoke in emergencies, but can never spend or unfreeze — preventing both theft and deadlock.
+
+13
+00:02:18.750 --> 00:02:33.066
+19/19 Rust unit & real SAC integration tests pass with real XDR signing and WebAuthn P-256 verification.
+
+14
+00:02:33.306 --> 00:02:40.254
+Optimized wasm32v1-none release artifact: orbit_account.wasm (34,386 bytes, 21 exported functions).
+
+15
+00:02:40.494 --> 00:02:49.434
+Try the live console at ashunfeiyu.github.io/orbitguard-stellar or run ./scripts/run_demo.sh locally.
+
