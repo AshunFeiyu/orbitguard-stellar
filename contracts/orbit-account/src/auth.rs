@@ -5,6 +5,7 @@ use soroban_sdk::{
 
 use crate::{
     audit::record_audit,
+    extend_persistent_ttl,
     map_violation,
     parser::classify_auth_contexts,
     AccountConfig, Ed25519Proof, OrbitAuthProof, OrbitError, PasskeyProof, SessionPolicy,
@@ -225,9 +226,9 @@ pub fn verify_and_enforce(
                 }
             }
 
-            env.storage()
-                .persistent()
-                .set(&StorageKey::Session(proof.pubkey.clone()), &policy);
+            let session_key = StorageKey::Session(proof.pubkey.clone());
+            env.storage().persistent().set(&session_key, &policy);
+            extend_persistent_ttl(env, &session_key);
 
             cfg.total_allowed_txs = cfg.total_allowed_txs.saturating_add(1);
             env.storage().instance().set(&StorageKey::Config, &cfg);

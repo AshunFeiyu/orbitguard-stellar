@@ -25,85 +25,89 @@ Custom Account routing every token transfer and x402 call through
 check auth
 
 7
-00:00:19.547 --> 00:00:24.071
-Your cold owner key or WebAuthn passkey stays offline while
+00:00:19.547 --> 00:00:25.426
+Your cold owner key and WebAuthn P-256 passkey stay offline
 
 8
-00:00:24.091 --> 00:00:27.471
-each agent uses a gasless time-bounded session key
+00:00:25.446 --> 00:00:29.294
+while each agent receives a gasless time-bounded session key
 
 9
-00:00:28.479 --> 00:00:33.095
+00:00:30.314 --> 00:00:34.871
 Our live console connects directly to Stellar Testnet RPC where
 
 10
-00:00:33.115 --> 00:00:36.858
-OrbitAccount currently protects ninety-five XLM in custody
+00:00:34.884 --> 00:00:39.429
+OrbitAccount protects ninety XLM and nine hundred ninety USDC in
 
 11
-00:00:37.517 --> 00:00:42.067
-The active agent session enforces a three XLM per-transaction cap
+00:00:39.442 --> 00:00:41.519
+multi-asset SAC custody
 
 12
-00:00:42.087 --> 00:00:46.377
-a five XLM rolling window budget and queues larger payouts
+00:00:42.210 --> 00:00:47.268
+A single agent session enforces independent XLM and USDC caps
 
 13
-00:00:46.397 --> 00:00:47.954
-into a delayed timelock
+00:00:47.288 --> 00:00:52.190
+a thirty-day TTL automatic storage extensions and a three-state
 
 14
-00:00:48.969 --> 00:00:52.628
-Now let's test a prompt-injected agent attempting an unlimited
+00:00:52.210 --> 00:00:53.936
+on-chain timelock queue
 
 15
-00:00:52.641 --> 00:00:55.200
-token approve backdoor to drain the treasury
+00:00:54.958 --> 00:00:59.685
+In the Attack Lab compliant two-hop x402 payments return allowed
 
 16
-00:00:55.871 --> 00:00:59.257
-Running preflight live against our deployed Testnet contract
+00:00:59.698 --> 00:01:03.773
+live on Testnet while a prompt-injected token approve backdoor is
 
 17
-00:00:59.270 --> 00:01:03.358
-returns OrbitError nineteen Token Function Forbidden halting the
+00:01:03.786 --> 00:01:04.952
+stopped immediately
 
 18
-00:01:03.358 --> 00:01:05.253
-attack with zero loss
+00:01:05.602 --> 00:01:09.619
+Querying our deployed contract live returns OrbitError nineteen
 
 19
-00:01:06.304 --> 00:01:10.158
-Ten confirmed Stellar Testnet transactions verify gas-sponsored
+00:01:09.639 --> 00:01:14.125
+Token Function Forbidden halting the attack with zero stroops lost
 
 20
-00:01:10.171 --> 00:01:15.432
-x402 settlements direct token payouts and a tighten-only Guardian
+00:01:15.147 --> 00:01:19.086
+Sixteen confirmed Stellar Testnet transactions with a five point
 
 21
-00:01:15.445 --> 00:01:16.780
-emergency freeze
+00:01:19.105 --> 00:01:23.493
+eight second median finality verify live WebAuthn passkey auth a
 
 22
-00:01:17.804 --> 00:01:23.611
-All nineteen Rust policy real Stellar Asset Contract and P-256
+00:01:23.507 --> 00:01:27.367
+seven-transaction runaway burst and a Guardian freeze
 
 23
-00:01:23.624 --> 00:01:27.856
-passkey tests pass with zero mock-auth shortcuts compiling to
+00:01:28.412 --> 00:01:34.831
+All twenty-one Rust policy multi-asset SAC and P-256 passkey tests
 
 24
-00:01:27.869 --> 00:01:30.246
-thirty-four kilobytes of WebAssembly
+00:01:34.831 --> 00:01:38.790
+pass with zero warnings compiling to thirty-five kilobytes of
 
 25
-00:01:30.946 --> 00:01:34.741
-Try the live Testnet console on GitHub Pages right now
+00:01:38.803 --> 00:01:39.734
+WebAssembly
 
 26
-00:01:34.761 --> 00:01:38.016
-or clone OrbitGuard and launch the full stack with a
+00:01:40.389 --> 00:01:43.892
+Try the live console on GitHub Pages or run our
 
 27
-00:01:38.030 --> 00:01:39.130
-single command
+00:01:43.905 --> 00:01:48.124
+zero-secret chain audit script to verify every Testnet hash in
+
+28
+00:01:48.137 --> 00:01:49.224
+five seconds

@@ -906,3 +906,408 @@ fn s12_passkey_secp256r1_owner_auth() {
     );
     assert_eq!(bad_res, Err(Ok(OrbitError::PasskeyChallengeMismatch)));
 }
+
+// S-13: Multi-asset SAC isolation (XLM + USDC) under one SessionPolicy — zero cross-token unit confusion
+#[test]
+fn s13_multi_asset_sac_isolation_xlm_and_usdc() {
+    let f = setup_fixture();
+
+    // Register a second distinct real SAC token representing 7-decimal native XLM alongside `usdc_sac`
+    let xlm_admin = Address::generate(&f.env);
+    let xlm_sac = f.env.register_stellar_asset_contract_v2(xlm_admin);
+    let xlm_addr = xlm_sac.address();
+    let xlm_admin_client = token::StellarAssetClient::new(&f.env, &xlm_addr);
+    let xlm_token = token::Client::new(&f.env, &xlm_addr);
+    assert_ne!(xlm_addr, f.usdc_addr);
+
+    f.env.mock_all_auths();
+    xlm_admin_client.mint(&f.account_addr, &10_000_000_000); // 1,000 XLM
+    f.env.set_auths(&[]);
+
+    // Configure ONE SessionPolicy with independent per-token caps:
+    // - XLM:  max_per_tx = 2 XLM,  window_budget = 5 XLM
+    // - USDC: max_per_tx = 20 USDC, window_budget = 20 USDC
+    let mut caps = Map::new(&f.env);
+    caps.set(
+        xlm_addr.clone(),
+        TokenCap {
+            max_per_tx: 20_000_000,
+            timelock_threshold: 20_000_000,
+            window_budget: 50_000_000,
+            spent_in_window: 0,
+            total_spent: 0,
+            token_window_start: 0,
+        },
+    );
+    caps.set(
+        f.usdc_addr.clone(),
+        TokenCap {
+            max_per_tx: 200_000_000,
+            timelock_threshold: 200_000_000,
+            window_budget: 200_000_000,
+            spent_in_window: 0,
+            total_spent: 0,
+            token_window_start: 0,
+        },
+    );
+
+    let policy = SessionPolicy {
+        session_id: f.agent_pk.clone(),
+        label: symbol_short!("multi_tok"),
+        expires_ledger: 2_000,
+        revoked: false,
+        window_ledgers: 100,
+        max_calls_per_window: 20,
+        window_start_ledger: 0,
+        calls_in_window: 0,
+        enforce_recipient_allowlist: true,
+        allowed_recipients: vec![&f.env, f.merchant_treasury.clone()],
+        allowed_targets: vec![&f.env],
+        token_caps: caps,
+    };
+    owner_upsert_policy(&f, &policy, 1);
+
+    // 1. Exhaust XLM window budget: 5 transfers x 1 XLM = 5 XLM
+    let one_xlm: i128 = 10_000_000;
+    for i in 0..5_i64 {
+        let inv = build_contract_invocation(
+            &f.env,
+            &xlm_addr,
+            "transfer",
+            vec![
+                &f.env,
+                f.account_addr.clone().into_val(&f.env),
+                f.merchant_treasury.clone().into_val(&f.env),
+                one_xlm.into_val(&f.env),
+            ],
+            &[],
+        );
+        let entry = sign_soroban_auth_entry(
+            &f.env,
+            &f.account_addr,
+            700 + i,
+            1_500,
+            inv,
+            |digest| OrbitAuthProof::SessionEd25519(sign_ed25519(&f.env, &f.agent_sk, &digest)),
+        );
+        f.env.set_auths(&[entry]);
+        xlm_token.transfer(&f.account_addr, &f.merchant_treasury, &one_xlm);
+    }
+    assert_eq!(xlm_token.balance(&f.merchant_treasury), 50_000_000);
+
+    // 2. 6th XLM transfer (1 XLM) MUST fail with `WindowBudgetExceeded`
+    let xlm_over_payload = f.env.crypto().sha256(&Bytes::from_slice(&f.env, b"xlm_6th"));
+    let xlm_over_proof = OrbitAuthProof::SessionEd25519(sign_ed25519(
+        &f.env,
+        &f.agent_sk,
+        &xlm_over_payload.to_array(),
+    ));
+    let xlm_over_ctx = vec![
+        &f.env,
+        Context::Contract(ContractContext {
+            contract: xlm_addr.clone(),
+            fn_name: symbol_short!("transfer"),
+            args: vec![
+                &f.env,
+                f.account_addr.clone().into_val(&f.env),
+                f.merchant_treasury.clone().into_val(&f.env),
+                one_xlm.into_val(&f.env),
+            ],
+        }),
+    ];
+    assert_eq!(
+        f.env.try_invoke_contract_check_auth::<OrbitError>(
+            &f.account_addr,
+            &xlm_over_payload.to_bytes(),
+            xlm_over_proof.into_val(&f.env),
+            &xlm_over_ctx,
+        ),
+        Err(Ok(OrbitError::WindowBudgetExceeded))
+    );
+
+    let xlm6_inv = build_contract_invocation(
+        &f.env,
+        &xlm_addr,
+        "transfer",
+        vec![
+            &f.env,
+            f.account_addr.clone().into_val(&f.env),
+            f.merchant_treasury.clone().into_val(&f.env),
+            one_xlm.into_val(&f.env),
+        ],
+        &[],
+    );
+    let xlm6_entry = sign_soroban_auth_entry(
+        &f.env,
+        &f.account_addr,
+        705,
+        1_500,
+        xlm6_inv,
+        |digest| OrbitAuthProof::SessionEd25519(sign_ed25519(&f.env, &f.agent_sk, &digest)),
+    );
+    f.env.set_auths(&[xlm6_entry]);
+    assert!(xlm_token
+        .try_transfer(&f.account_addr, &f.merchant_treasury, &one_xlm)
+        .is_err());
+    assert_eq!(xlm_token.balance(&f.merchant_treasury), 50_000_000);
+
+    // 3. Compliant 15 USDC transfer on the SAME session key succeeds (zero unit confusion)
+    let fifteen_usdc: i128 = 150_000_000;
+    let usdc_ok_inv = build_contract_invocation(
+        &f.env,
+        &f.usdc_addr,
+        "transfer",
+        vec![
+            &f.env,
+            f.account_addr.clone().into_val(&f.env),
+            f.merchant_treasury.clone().into_val(&f.env),
+            fifteen_usdc.into_val(&f.env),
+        ],
+        &[],
+    );
+    let usdc_ok_entry = sign_soroban_auth_entry(
+        &f.env,
+        &f.account_addr,
+        706,
+        1_500,
+        usdc_ok_inv,
+        |digest| OrbitAuthProof::SessionEd25519(sign_ed25519(&f.env, &f.agent_sk, &digest)),
+    );
+    f.env.set_auths(&[usdc_ok_entry]);
+    f.usdc_token
+        .transfer(&f.account_addr, &f.merchant_treasury, &fifteen_usdc);
+    assert_eq!(f.usdc_token.balance(&f.merchant_treasury), 150_000_000);
+
+    let saved = f.client.get_session(&f.agent_pk).unwrap();
+    assert_eq!(saved.calls_in_window, 6);
+    assert_eq!(
+        saved.token_caps.get(xlm_addr).unwrap().spent_in_window,
+        50_000_000
+    );
+    assert_eq!(
+        saved
+            .token_caps
+            .get(f.usdc_addr.clone())
+            .unwrap()
+            .spent_in_window,
+        150_000_000
+    );
+
+    // 4. 25 USDC transfer exceeds per-tx cap (`ExceedsPerTxCap`) & 10 USDC exceeds remaining budget (`WindowBudgetExceeded`)
+    let twenty_five_usdc: i128 = 250_000_000;
+    let usdc_cap_payload = f
+        .env
+        .crypto()
+        .sha256(&Bytes::from_slice(&f.env, b"usdc_25"));
+    let usdc_cap_proof = OrbitAuthProof::SessionEd25519(sign_ed25519(
+        &f.env,
+        &f.agent_sk,
+        &usdc_cap_payload.to_array(),
+    ));
+    let usdc_cap_ctx = vec![
+        &f.env,
+        Context::Contract(ContractContext {
+            contract: f.usdc_addr.clone(),
+            fn_name: symbol_short!("transfer"),
+            args: vec![
+                &f.env,
+                f.account_addr.clone().into_val(&f.env),
+                f.merchant_treasury.clone().into_val(&f.env),
+                twenty_five_usdc.into_val(&f.env),
+            ],
+        }),
+    ];
+    assert_eq!(
+        f.env.try_invoke_contract_check_auth::<OrbitError>(
+            &f.account_addr,
+            &usdc_cap_payload.to_bytes(),
+            usdc_cap_proof.into_val(&f.env),
+            &usdc_cap_ctx,
+        ),
+        Err(Ok(OrbitError::ExceedsPerTxCap))
+    );
+
+    let ten_usdc: i128 = 100_000_000;
+    let usdc_win_payload = f
+        .env
+        .crypto()
+        .sha256(&Bytes::from_slice(&f.env, b"usdc_10"));
+    let usdc_win_proof = OrbitAuthProof::SessionEd25519(sign_ed25519(
+        &f.env,
+        &f.agent_sk,
+        &usdc_win_payload.to_array(),
+    ));
+    let usdc_win_ctx = vec![
+        &f.env,
+        Context::Contract(ContractContext {
+            contract: f.usdc_addr.clone(),
+            fn_name: symbol_short!("transfer"),
+            args: vec![
+                &f.env,
+                f.account_addr.clone().into_val(&f.env),
+                f.merchant_treasury.clone().into_val(&f.env),
+                ten_usdc.into_val(&f.env),
+            ],
+        }),
+    ];
+    assert_eq!(
+        f.env.try_invoke_contract_check_auth::<OrbitError>(
+            &f.account_addr,
+            &usdc_win_payload.to_bytes(),
+            usdc_win_proof.into_val(&f.env),
+            &usdc_win_ctx,
+        ),
+        Err(Ok(OrbitError::WindowBudgetExceeded))
+    );
+
+    let usdc25_inv = build_contract_invocation(
+        &f.env,
+        &f.usdc_addr,
+        "transfer",
+        vec![
+            &f.env,
+            f.account_addr.clone().into_val(&f.env),
+            f.merchant_treasury.clone().into_val(&f.env),
+            twenty_five_usdc.into_val(&f.env),
+        ],
+        &[],
+    );
+    let usdc25_entry = sign_soroban_auth_entry(
+        &f.env,
+        &f.account_addr,
+        707,
+        1_500,
+        usdc25_inv,
+        |digest| OrbitAuthProof::SessionEd25519(sign_ed25519(&f.env, &f.agent_sk, &digest)),
+    );
+    f.env.set_auths(&[usdc25_entry]);
+    assert!(f
+        .usdc_token
+        .try_transfer(&f.account_addr, &f.merchant_treasury, &twenty_five_usdc)
+        .is_err());
+    assert_eq!(f.usdc_token.balance(&f.merchant_treasury), 150_000_000);
+}
+
+// S-14: Permissionless `bump_ttl()` + Owner-only `set_max_session_ttl()` (Session Key blocked)
+#[test]
+fn s14_bump_ttl_and_owner_set_max_session_ttl() {
+    let f = setup_fixture();
+    owner_upsert_policy(&f, &default_agent_policy(&f), 1);
+
+    // 1. Permissionless `bump_ttl()` requires NO authorization and extends active session + instance TTL
+    f.env.set_auths(&[]);
+    let bumped = f.client.bump_ttl();
+    assert!(bumped >= 1);
+    assert_eq!(bumped, 1);
+
+    // Enqueue a timelock proposal and confirm `bump_ttl()` now extends both active session + recent timelock
+    f.env.mock_all_auths();
+    f.client.propose_timelock(
+        &f.account_addr,
+        &f.usdc_addr,
+        &f.merchant_treasury,
+        &500_000_000,
+        &25,
+        &symbol_short!("ttl_test"),
+    );
+    f.env.set_auths(&[]);
+    assert_eq!(f.client.bump_ttl(), 2);
+
+    // 2. Owner attempting to set `new_max_ttl_ledgers == 0` fails with `InvalidPolicyConfig`
+    let zero_inv = build_contract_invocation(
+        &f.env,
+        &f.account_addr,
+        "set_max_session_ttl",
+        vec![&f.env, 0_u32.into_val(&f.env)],
+        &[],
+    );
+    let e_zero = sign_soroban_auth_entry(
+        &f.env,
+        &f.account_addr,
+        801,
+        1_800,
+        zero_inv,
+        |digest| OrbitAuthProof::OwnerEd25519(sign_ed25519(&f.env, &f.owner_sk, &digest)),
+    );
+    f.env.set_auths(&[e_zero]);
+    assert_eq!(
+        f.client.try_set_max_session_ttl(&0_u32),
+        Err(Ok(OrbitError::InvalidPolicyConfig))
+    );
+    assert_eq!(f.client.get_config().max_session_ttl_ledgers, 5_000);
+
+    // 3. Owner updates `max_session_ttl_ledgers` via real Ed25519 signature and emits `ttl_cap` audit record
+    let new_cap: u32 = 12_000;
+    let set_ttl_inv = build_contract_invocation(
+        &f.env,
+        &f.account_addr,
+        "set_max_session_ttl",
+        vec![&f.env, new_cap.into_val(&f.env)],
+        &[],
+    );
+    let e_owner = sign_soroban_auth_entry(
+        &f.env,
+        &f.account_addr,
+        802,
+        1_800,
+        set_ttl_inv,
+        |digest| OrbitAuthProof::OwnerEd25519(sign_ed25519(&f.env, &f.owner_sk, &digest)),
+    );
+    f.env.set_auths(&[e_owner]);
+    f.client.set_max_session_ttl(&new_cap);
+    assert_eq!(f.client.get_config().max_session_ttl_ledgers, new_cap);
+
+    let snap = f.client.get_snapshot();
+    let last_audit = snap
+        .recent_audit
+        .get(snap.recent_audit.len() - 1)
+        .unwrap();
+    assert_eq!(last_audit.action, symbol_short!("ttl_cap"));
+    assert_eq!(last_audit.detail_code, new_cap);
+
+    // 4. Session Key attempting `set_max_session_ttl` is blocked with `SelfAdminForbiddenForSession`
+    let payload = f
+        .env
+        .crypto()
+        .sha256(&Bytes::from_slice(&f.env, b"sess_ttl_escalate"));
+    let proof = OrbitAuthProof::SessionEd25519(sign_ed25519(
+        &f.env,
+        &f.agent_sk,
+        &payload.to_array(),
+    ));
+    let self_ctx = vec![
+        &f.env,
+        Context::Contract(ContractContext {
+            contract: f.account_addr.clone(),
+            fn_name: Symbol::new(&f.env, "set_max_session_ttl"),
+            args: vec![&f.env, 999_999_u32.into_val(&f.env)],
+        }),
+    ];
+    let check_res = f.env.try_invoke_contract_check_auth::<OrbitError>(
+        &f.account_addr,
+        &payload.to_bytes(),
+        proof.into_val(&f.env),
+        &self_ctx,
+    );
+    assert_eq!(check_res, Err(Ok(OrbitError::SelfAdminForbiddenForSession)));
+
+    // End-to-end signed invocation by Session Key also aborts with config unchanged
+    let sess_inv = build_contract_invocation(
+        &f.env,
+        &f.account_addr,
+        "set_max_session_ttl",
+        vec![&f.env, 999_999_u32.into_val(&f.env)],
+        &[],
+    );
+    let e_sess = sign_soroban_auth_entry(
+        &f.env,
+        &f.account_addr,
+        803,
+        1_800,
+        sess_inv,
+        |digest| OrbitAuthProof::SessionEd25519(sign_ed25519(&f.env, &f.agent_sk, &digest)),
+    );
+    f.env.set_auths(&[e_sess]);
+    assert!(f.client.try_set_max_session_ttl(&999_999_u32).is_err());
+    assert_eq!(f.client.get_config().max_session_ttl_ledgers, new_cap);
+}

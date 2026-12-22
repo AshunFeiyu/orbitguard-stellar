@@ -21,8 +21,29 @@ use crate::{
     audit::{list_recent_audit, record_audit},
     auth::verify_and_enforce,
     parser::{classify_auth_contexts, MAX_TOKENS_PER_TX},
-    timelock::{cancel_proposal, enqueue_proposal, execute_proposal, list_recent_proposals},
+    timelock::{
+        bump_recent_proposals_ttl, cancel_proposal, enqueue_proposal, execute_proposal,
+        list_recent_proposals,
+    },
 };
+
+/// Automatic Soroban storage TTL thresholds & extensions (~7 days threshold -> ~30 days target at 5s/ledger).
+pub const INSTANCE_TTL_THRESHOLD: u32 = 120_960;
+pub const INSTANCE_TTL_EXTEND_TO: u32 = 518_400;
+pub const PERSISTENT_TTL_THRESHOLD: u32 = 120_960;
+pub const PERSISTENT_TTL_EXTEND_TO: u32 = 518_400;
+
+pub(crate) fn extend_instance_ttl(env: &Env) {
+    env.storage()
+        .instance()
+        .extend_ttl(INSTANCE_TTL_THRESHOLD, INSTANCE_TTL_EXTEND_TO);
+}
+
+pub(crate) fn extend_persistent_ttl(env: &Env, key: &StorageKey) {
+    env.storage()
+        .persistent()
+        .extend_ttl(key, PERSISTENT_TTL_THRESHOLD, PERSISTENT_TTL_EXTEND_TO);
+}
 
 #[contracterror]
 #[derive(Copy, Clone, Debug, Eq, PartialEq, PartialOrd, Ord)]
@@ -248,7 +269,9 @@ impl CustomAccountInterface for OrbitAccount {
         signatures: OrbitAuthProof,
         auth_contexts: Vec<Context>,
     ) -> Result<(), OrbitError> {
-        verify_and_enforce(&env, signature_payload, signatures, auth_contexts)
+        verify_and_enforce(&env, signature_payload, signatures, auth_contexts)?;
+        extend_instance_ttl(&env);
+        Ok(())
     }
 }
 
@@ -285,6 +308,7 @@ impl OrbitAccount {
         env.storage()
             .instance()
             .set(&StorageKey::SessionIndex, &empty_idx);
+        extend_instance_ttl(&env);
 
         record_audit(
             &env,
@@ -356,9 +380,9 @@ impl OrbitAccount {
         }
 
         let sid = policy.session_id.clone();
-        env.storage()
-            .persistent()
-            .set(&StorageKey::Session(sid.clone()), &policy);
+        let session_key = StorageKey::Session(sid.clone());
+        env.storage().persistent().set(&session_key, &policy);
+        extend_persistent_ttl(&env, &session_key);
 
         let mut idx: Vec<BytesN<32>> = env
             .storage()
@@ -376,6 +400,7 @@ impl OrbitAccount {
             idx.push_back(sid.clone());
             env.storage().instance().set(&StorageKey::SessionIndex, &idx);
         }
+        extend_instance_ttl(&env);
 
         record_audit(
             &env,
@@ -393,15 +418,16 @@ impl OrbitAccount {
         env.current_contract_address().require_auth();
         let _ = Self::load_config(&env)?;
 
+        let session_key = StorageKey::Session(session_id.clone());
         let mut policy: SessionPolicy = env
             .storage()
             .persistent()
-            .get(&StorageKey::Session(session_id.clone()))
+            .get(&session_key)
             .ok_or(OrbitError::UnknownSessionKey)?;
         policy.revoked = true;
-        env.storage()
-            .persistent()
-            .set(&StorageKey::Session(session_id.clone()), &policy);
+        env.storage().persistent().set(&session_key, &policy);
+        extend_persistent_ttl(&env, &session_key);
+        extend_instance_ttl(&env);
 
         record_audit(&env, symbol_short!("sess_rev"), session_id, None, 0, 1);
         Ok(())
@@ -422,6 +448,7 @@ impl OrbitAccount {
         }
         cfg.owner_passkey = passkey_pubkey;
         env.storage().instance().set(&StorageKey::Config, &cfg);
+        extend_instance_ttl(&env);
 
         record_audit(
             &env,
@@ -434,12 +461,35 @@ impl OrbitAccount {
         Ok(())
     }
 
+    /// Updates the maximum permitted Session Key TTL (in ledgers); strictly Owner-only.
+    pub fn set_max_session_ttl(env: Env, new_max_ttl_ledgers: u32) -> Result<(), OrbitError> {
+        env.current_contract_address().require_auth();
+        let mut cfg = Self::load_config(&env)?;
+        if new_max_ttl_ledgers == 0 {
+            return Err(OrbitError::InvalidPolicyConfig);
+        }
+        cfg.max_session_ttl_ledgers = new_max_ttl_ledgers;
+        env.storage().instance().set(&StorageKey::Config, &cfg);
+        extend_instance_ttl(&env);
+
+        record_audit(
+            &env,
+            symbol_short!("ttl_cap"),
+            cfg.owner_ed25519,
+            None,
+            0,
+            new_max_ttl_ledgers,
+        );
+        Ok(())
+    }
+
     /// Rotates the primary Owner Ed25519 cold key.
     pub fn rotate_owner(env: Env, new_owner_ed25519: BytesN<32>) -> Result<(), OrbitError> {
         env.current_contract_address().require_auth();
         let mut cfg = Self::load_config(&env)?;
         cfg.owner_ed25519 = new_owner_ed25519.clone();
         env.storage().instance().set(&StorageKey::Config, &cfg);
+        extend_instance_ttl(&env);
         record_audit(&env, symbol_short!("own_rot"), new_owner_ed25519, None, 0, 0);
         Ok(())
     }
@@ -450,6 +500,7 @@ impl OrbitAccount {
         let mut cfg = Self::load_config(&env)?;
         cfg.guardian = new_guardian.clone();
         env.storage().instance().set(&StorageKey::Config, &cfg);
+        extend_instance_ttl(&env);
         record_audit(
             &env,
             symbol_short!("grd_set"),
@@ -469,9 +520,10 @@ impl OrbitAccount {
     ) -> Result<(), OrbitError> {
         env.current_contract_address().require_auth();
         let cfg = Self::load_config(&env)?;
-        env.storage()
-            .persistent()
-            .set(&StorageKey::Denylist(recipient.clone()), &denied);
+        let denylist_key = StorageKey::Denylist(recipient.clone());
+        env.storage().persistent().set(&denylist_key, &denied);
+        extend_persistent_ttl(&env, &denylist_key);
+        extend_instance_ttl(&env);
         record_audit(
             &env,
             symbol_short!("denylist"),
@@ -487,9 +539,10 @@ impl OrbitAccount {
     pub fn set_proposer(env: Env, proposer: Address, allowed: bool) -> Result<(), OrbitError> {
         env.current_contract_address().require_auth();
         let cfg = Self::load_config(&env)?;
-        env.storage()
-            .persistent()
-            .set(&StorageKey::Proposer(proposer.clone()), &allowed);
+        let proposer_key = StorageKey::Proposer(proposer.clone());
+        env.storage().persistent().set(&proposer_key, &allowed);
+        extend_persistent_ttl(&env, &proposer_key);
+        extend_instance_ttl(&env);
         record_audit(
             &env,
             symbol_short!("proposer"),
@@ -507,6 +560,7 @@ impl OrbitAccount {
         let mut cfg = Self::load_config(&env)?;
         cfg.frozen = false;
         env.storage().instance().set(&StorageKey::Config, &cfg);
+        extend_instance_ttl(&env);
         record_audit(&env, symbol_short!("unfreeze"), cfg.owner_ed25519, None, 0, 0);
         Ok(())
     }
@@ -535,6 +589,7 @@ impl OrbitAccount {
         cfg.guardian.require_auth();
         cfg.frozen = true;
         env.storage().instance().set(&StorageKey::Config, &cfg);
+        extend_instance_ttl(&env);
         record_audit(
             &env,
             symbol_short!("g_freeze"),
@@ -551,15 +606,16 @@ impl OrbitAccount {
         let cfg = Self::load_config(&env)?;
         cfg.guardian.require_auth();
 
+        let session_key = StorageKey::Session(session_id.clone());
         let mut policy: SessionPolicy = env
             .storage()
             .persistent()
-            .get(&StorageKey::Session(session_id.clone()))
+            .get(&session_key)
             .ok_or(OrbitError::UnknownSessionKey)?;
         policy.revoked = true;
-        env.storage()
-            .persistent()
-            .set(&StorageKey::Session(session_id.clone()), &policy);
+        env.storage().persistent().set(&session_key, &policy);
+        extend_persistent_ttl(&env, &session_key);
+        extend_instance_ttl(&env);
 
         record_audit(
             &env,
@@ -612,7 +668,7 @@ impl OrbitAccount {
         }
 
         let owner_tag = cfg.owner_ed25519.clone();
-        enqueue_proposal(
+        let proposal_id = enqueue_proposal(
             &env,
             &mut cfg,
             owner_tag,
@@ -621,7 +677,45 @@ impl OrbitAccount {
             amount,
             delay_ledgers,
             memo,
-        )
+        )?;
+        extend_instance_ttl(&env);
+        Ok(proposal_id)
+    }
+
+    // -------------------------------------------------------------------------
+    // Permissionless Soroban Storage TTL Maintenance
+    // -------------------------------------------------------------------------
+
+    /// Permissionlessly extends the contract instance TTL and all tracked active `Session`
+    /// and recent `Timelock` persistent storage entries, returning the count of extended persistent keys.
+    pub fn bump_ttl(env: Env) -> Result<u32, OrbitError> {
+        let cfg = Self::load_config(&env)?;
+        extend_instance_ttl(&env);
+
+        let now = env.ledger().sequence();
+        let idx: Vec<BytesN<32>> = env
+            .storage()
+            .instance()
+            .get(&StorageKey::SessionIndex)
+            .unwrap_or_else(|| Vec::new(&env));
+
+        let mut extended: u32 = 0;
+        for sid in idx.iter() {
+            let key = StorageKey::Session(sid);
+            if let Some(policy) = env.storage().persistent().get::<_, SessionPolicy>(&key) {
+                if !policy.revoked && now <= policy.expires_ledger {
+                    extend_persistent_ttl(&env, &key);
+                    extended = extended.saturating_add(1);
+                }
+            }
+        }
+
+        extended = extended.saturating_add(bump_recent_proposals_ttl(
+            &env,
+            cfg.total_queued_timelocks,
+        ));
+
+        Ok(extended)
     }
 
     // -------------------------------------------------------------------------

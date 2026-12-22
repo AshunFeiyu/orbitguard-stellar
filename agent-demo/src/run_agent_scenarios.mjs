@@ -21,10 +21,19 @@ const ROOT_DIR = path.resolve(__dirname, '../..');
 const STELLAR_CFG = path.join(ROOT_DIR, '.stellar-cli');
 const DEPLOYMENT_PATH = path.join(ROOT_DIR, 'deployments', 'testnet.json');
 const REPORT_PATH = path.join(ROOT_DIR, 'deployments', 'testnet_scenarios.json');
+const WEB_PUBLIC_DIR = path.join(ROOT_DIR, 'web', 'public');
 
 const NETWORK_PASSPHRASE =
   process.env.STELLAR_NETWORK_PASSPHRASE || 'Test SDF Network ; September 2015';
 const RPC_URL = process.env.STELLAR_RPC_URL || 'https://soroban-testnet.stellar.org';
+
+// P-256 (secp256r1) curve order for Soroban low-S ECDSA signature normalization.
+const P256_N = 0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551n;
+const P256_HALF_N = P256_N >> 1n;
+
+const SESSION_TTL_30_DAYS_LEDGERS = 518_400; // ~30 days at 5s/ledger (<= 604,800 max)
+const WEBAUTHN_RP_ID = 'orbitguard.stellar.local';
+const WEBAUTHN_ORIGIN = 'https://orbitguard.stellar.local';
 
 function loadIdentitySecret(alias) {
   return execFileSync(
@@ -81,12 +90,126 @@ function scMapSorted(record) {
   return xdr.ScVal.scvMap(entries);
 }
 
-function buildOrbitAuthProof(variantName, keypair, payloadHash) {
-  const sig = keypair.sign(payloadHash);
+/**
+ * Creates a deterministic W3C WebAuthn secp256r1 (P-256) Passkey signer using built-in node:crypto.
+ * Produces uncompressed 65-byte SEC1 pubkey (`0x04 || X || Y`) and Soroban-compatible low-S 64-byte `R || S`
+ * signatures over `sha256(authenticatorData || sha256(clientDataJSON))`.
+ */
+function createDeterministicP256PasskeySigner(seedLabel) {
+  const dBytes = crypto.createHash('sha256').update(seedLabel).digest();
+  const dScalar = BigInt(`0x${dBytes.toString('hex')}`);
+  if (dScalar <= 0n || dScalar >= P256_N) {
+    throw new Error('Derived P-256 scalar out of valid range');
+  }
+
+  const ecdh = crypto.createECDH('prime256v1');
+  ecdh.setPrivateKey(dBytes);
+  const pubkey65 = ecdh.getPublicKey();
+  if (pubkey65.length !== 65 || pubkey65[0] !== 0x04) {
+    throw new Error(`Invalid uncompressed P-256 SEC1 pubkey (len=${pubkey65.length})`);
+  }
+
+  const privateKey = crypto.createPrivateKey({
+    key: {
+      kty: 'EC',
+      crv: 'P-256',
+      d: dBytes.toString('base64url'),
+      x: pubkey65.subarray(1, 33).toString('base64url'),
+      y: pubkey65.subarray(33, 65).toString('base64url'),
+    },
+    format: 'jwk',
+  });
+  const publicKey = crypto.createPublicKey(privateKey);
+  const rpIdHash = crypto.createHash('sha256').update(WEBAUTHN_RP_ID).digest();
+  let signCount = 0;
+
+  function signWebAuthnProof(payloadHash) {
+    if (!Buffer.isBuffer(payloadHash) || payloadHash.length !== 32) {
+      throw new Error('Expected 32-byte signature_payload hash');
+    }
+    signCount += 1;
+
+    // 37-byte WebAuthn authenticatorData: rpIdHash (32) || flags (1: UP|UV=0x05) || signCount (4 BE)
+    const flags = Buffer.from([0x05]);
+    const counter = Buffer.alloc(4);
+    counter.writeUInt32BE(signCount, 0);
+    const authenticatorData = Buffer.concat([rpIdHash, flags, counter]);
+
+    // Standard 43-char unpadded base64url challenge matching `auth.rs::base64url_encode_32`
+    const challengeB64Url = payloadHash.toString('base64url');
+    if (challengeB64Url.length !== 43) {
+      throw new Error(`Unexpected base64url challenge length: ${challengeB64Url.length}`);
+    }
+    const clientDataJson = Buffer.from(
+      JSON.stringify({
+        type: 'webauthn.get',
+        challenge: challengeB64Url,
+        origin: WEBAUTHN_ORIGIN,
+        crossOrigin: false,
+      }),
+      'utf8'
+    );
+
+    const clientDataHash = crypto.createHash('sha256').update(clientDataJson).digest();
+    const signedPreimage = Buffer.concat([authenticatorData, clientDataHash]);
+
+    // `crypto.sign('sha256', signedPreimage)` hashes signedPreimage once with SHA-256,
+    // matching `let digest = env.crypto().sha256(&signed_preimage)` in `auth.rs`.
+    const rawSig = crypto.sign('sha256', signedPreimage, {
+      key: privateKey,
+      dsaEncoding: 'ieee-p1363',
+    });
+    if (rawSig.length !== 64) {
+      throw new Error(`Unexpected ieee-p1363 P-256 signature length: ${rawSig.length}`);
+    }
+
+    // Apply mandatory Soroban low-S normalization: s <= N / 2
+    const r = rawSig.subarray(0, 32);
+    let s = BigInt(`0x${rawSig.subarray(32, 64).toString('hex')}`);
+    if (s > P256_HALF_N) {
+      s = P256_N - s;
+    }
+    const sNorm = Buffer.from(s.toString(16).padStart(64, '0'), 'hex');
+    const lowSSig = Buffer.concat([r, sNorm]);
+
+    // Local cryptographic self-check before submitting to Testnet
+    const verified = crypto.verify(
+      'sha256',
+      signedPreimage,
+      { key: publicKey, dsaEncoding: 'ieee-p1363' },
+      lowSSig
+    );
+    if (!verified) {
+      throw new Error('Local P-256 WebAuthn low-S self-verification failed');
+    }
+
+    return xdr.ScVal.scvVec([
+      xdr.ScVal.scvSymbol('OwnerPasskey'),
+      scMapSorted({
+        authenticator_data: xdr.ScVal.scvBytes(authenticatorData),
+        client_data_json: xdr.ScVal.scvBytes(clientDataJson),
+        pubkey: xdr.ScVal.scvBytes(pubkey65),
+        signature: xdr.ScVal.scvBytes(lowSSig),
+      }),
+    ]);
+  }
+
+  return {
+    pubkey65,
+    pubkeyHex: pubkey65.toString('hex'),
+    signWebAuthnProof,
+  };
+}
+
+function buildOrbitAuthProof(variantName, signer, payloadHash) {
+  if (variantName === 'OwnerPasskey') {
+    return signer.signWebAuthnProof(payloadHash);
+  }
+  const sig = signer.sign(payloadHash);
   return xdr.ScVal.scvVec([
     xdr.ScVal.scvSymbol(variantName),
     scMapSorted({
-      pubkey: xdr.ScVal.scvBytes(keypair.rawPublicKey()),
+      pubkey: xdr.ScVal.scvBytes(signer.rawPublicKey()),
       signature: xdr.ScVal.scvBytes(sig),
     }),
   ]);
@@ -98,27 +221,44 @@ function buildSessionPolicyScVal({
   merchantTreasury,
   x402MerchantId,
   xlmSacId,
+  usdcSacId,
+  xlmTotalSpent = 0n,
+  usdcTotalSpent = 0n,
 }) {
-  const tokenCap = scMapSorted({
+  const xlmCap = scMapSorted({
     max_per_tx: nativeToScVal(30_000_000n, { type: 'i128' }), // 3.0 XLM
     spent_in_window: nativeToScVal(0n, { type: 'i128' }),
     timelock_threshold: nativeToScVal(25_000_000n, { type: 'i128' }), // 2.5 XLM
     token_window_start: nativeToScVal(0, { type: 'u32' }),
-    total_spent: nativeToScVal(0n, { type: 'i128' }),
+    total_spent: nativeToScVal(xlmTotalSpent, { type: 'i128' }),
     window_budget: nativeToScVal(50_000_000n, { type: 'i128' }), // 5.0 XLM / window
   });
+
+  const usdcCap = scMapSorted({
+    max_per_tx: nativeToScVal(200_000_000n, { type: 'i128' }), // 20.0 USDC
+    spent_in_window: nativeToScVal(0n, { type: 'i128' }),
+    timelock_threshold: nativeToScVal(150_000_000n, { type: 'i128' }), // 15.0 USDC
+    token_window_start: nativeToScVal(0, { type: 'u32' }),
+    total_spent: nativeToScVal(usdcTotalSpent, { type: 'i128' }),
+    window_budget: nativeToScVal(500_000_000n, { type: 'i128' }), // 50.0 USDC / window
+  });
+
+  // Soroban ScMap keys MUST be sorted in canonical XDR order.
+  const tokenCapEntries = [
+    new xdr.ScMapEntry({
+      key: Address.fromString(xlmSacId).toScVal(),
+      val: xlmCap,
+    }),
+    new xdr.ScMapEntry({
+      key: Address.fromString(usdcSacId).toScVal(),
+      val: usdcCap,
+    }),
+  ].sort((a, b) => Buffer.compare(a.key().toXDR(), b.key().toXDR()));
 
   const allowedTarget = scMapSorted({
     contract: Address.fromString(x402MerchantId).toScVal(),
     fn_name: xdr.ScVal.scvSymbol('pay_for_call'),
   });
-
-  const tokenCapsMap = xdr.ScVal.scvMap([
-    new xdr.ScMapEntry({
-      key: Address.fromString(xlmSacId).toScVal(),
-      val: tokenCap,
-    }),
-  ]);
 
   return scMapSorted({
     allowed_recipients: xdr.ScVal.scvVec([Address.fromString(merchantTreasury).toScVal()]),
@@ -130,7 +270,7 @@ function buildSessionPolicyScVal({
     max_calls_per_window: nativeToScVal(5, { type: 'u32' }),
     revoked: xdr.ScVal.scvBool(false),
     session_id: xdr.ScVal.scvBytes(agentPubkeyBuf),
-    token_caps: tokenCapsMap,
+    token_caps: xdr.ScVal.scvMap(tokenCapEntries),
     window_ledgers: nativeToScVal(120, { type: 'u32' }),
     window_start_ledger: nativeToScVal(0, { type: 'u32' }),
   });
@@ -145,7 +285,7 @@ async function withRetry(label, fn, maxAttempts = 5) {
       lastErr = err;
       const msg = String(err?.message || err);
       // Do not retry deterministic contract rejection assertions
-      if (msg.includes('Error(Contract,')) {
+      if (msg.includes('Error(Contract,') || msg.includes('Expected OrbitError #')) {
         throw err;
       }
       if (i < maxAttempts) {
@@ -158,7 +298,7 @@ async function withRetry(label, fn, maxAttempts = 5) {
 }
 
 async function waitTx(_server, hash) {
-  for (let i = 0; i < 30; i++) {
+  for (let i = 0; i < 60; i++) {
     const rpcJson = await withRetry(`getTransaction(${hash})`, async () => {
       const resp = await fetch(RPC_URL, {
         method: 'POST',
@@ -182,18 +322,53 @@ async function waitTx(_server, hash) {
     if (res?.status === 'FAILED') {
       throw new Error(`Transaction ${hash} failed on-chain`);
     }
-    await new Promise((r) => setTimeout(r, 1200));
+    await new Promise((r) => setTimeout(r, 800));
   }
   throw new Error(`Timed out waiting for transaction ${hash}`);
 }
 
+async function waitForLedger(server, targetLedger, timeoutMs = 120_000) {
+  const start = Date.now();
+  while (true) {
+    const latest = await withRetry('getLatestLedger(wait)', () => server.getLatestLedger());
+    if (latest.sequence >= targetLedger) {
+      return latest.sequence;
+    }
+    if (Date.now() - start > timeoutMs) {
+      throw new Error(
+        `Timed out waiting for ledger ${targetLedger} (current=${latest.sequence})`
+      );
+    }
+    console.log(
+      `  ⏳ Waiting for Timelock maturity: current ledger ${latest.sequence} < target ${targetLedger}...`
+    );
+    await new Promise((r) => setTimeout(r, 2500));
+  }
+}
+
+function computeLatencyStats(latenciesMs) {
+  if (!latenciesMs.length) {
+    return { count: 0, minMs: 0, medianMs: 0, maxMs: 0, avgMs: 0 };
+  }
+  const sorted = [...latenciesMs].sort((a, b) => a - b);
+  const n = sorted.length;
+  const medianMs =
+    n % 2 === 1
+      ? sorted[(n - 1) / 2]
+      : Math.round((sorted[n / 2 - 1] + sorted[n / 2]) / 2);
+  const sum = sorted.reduce((acc, v) => acc + v, 0);
+  return {
+    count: n,
+    minMs: sorted[0],
+    medianMs,
+    maxMs: sorted[n - 1],
+    avgMs: Math.round(sum / n),
+  };
+}
+
 /**
- * Executes a Soroban invocation authorized by `OrbitAccount::__check_auth` (or standard G-account).
- * 1. Simulates unsigned call to record exact `SorobanAuthorizationEntry` tree & host nonces.
- * 2. Signs `OrbitAccount` auth entries with `OwnerEd25519` or `SessionEd25519` (fee-sponsored by `feePayerKp`).
- * 3. Re-simulates in enforce mode so Testnet Soroban Host runs `__check_auth`.
- * 4. If `expectErrorCode` is set, asserts the exact `Error(Contract, #<code >)` rejection!
- * 5. Otherwise submits on-chain and waits for ledger finality.
+ * Executes a Soroban invocation authorized by `OrbitAccount::__check_auth` (OwnerEd25519,
+ * OwnerPasskey WebAuthn secp256r1, SessionEd25519), a Guardian G-account, or permissionlessly.
  */
 async function executeCustomAccountCall({
   server,
@@ -201,11 +376,14 @@ async function executeCustomAccountCall({
   orbitAccountId,
   contractId,
   method,
-  args,
-  orbitAuthVariant,
-  orbitSignerKp,
+  args = [],
+  orbitAuthVariant = null,
+  orbitSigner = null,
   classicAuthKps = [],
   expectErrorCode = null,
+  errorName = null,
+  description = '',
+  latencyCollector = null,
 }) {
   const contract = new Contract(contractId);
   const latest = await withRetry('getLatestLedger', () => server.getLatestLedger());
@@ -228,10 +406,20 @@ async function executeCustomAccountCall({
     server.simulateTransaction(unsignedTx)
   );
   if (rpc.Api.isSimulationError(sim1)) {
-    if (expectErrorCode !== null && String(sim1.error).includes(`#${expectErrorCode}`)) {
-      return { blocked: true, error: sim1.error, ledger: latest.sequence };
+    const code = extractDiagnosticContractErrorCode(sim1);
+    if (expectErrorCode !== null && code === expectErrorCode) {
+      return {
+        blocked: true,
+        description,
+        expectedErrorCode: expectErrorCode,
+        errorName,
+        rpcError: `${sim1.error} [OrbitError #${code}]`,
+        ledger: sim1.latestLedger || latest.sequence,
+      };
     }
-    throw new Error(`Pass-1 simulation failed for ${method}: ${sim1.error}`);
+    throw new Error(
+      `Pass-1 simulation failed for ${method} (code=${code}): ${sim1.error}`
+    );
   }
 
   const rawAuths = sim1.result?.auth || [];
@@ -255,8 +443,8 @@ async function executeCustomAccountCall({
     );
     const payloadHash = crypto.createHash('sha256').update(preimage.toXDR()).digest();
 
-    if (signerStr === orbitAccountId && orbitAuthVariant && orbitSignerKp) {
-      addrCreds.signature(buildOrbitAuthProof(orbitAuthVariant, orbitSignerKp, payloadHash));
+    if (signerStr === orbitAccountId && orbitAuthVariant && orbitSigner) {
+      addrCreds.signature(buildOrbitAuthProof(orbitAuthVariant, orbitSigner, payloadHash));
     } else {
       const classicKp = classicAuthKps.find((kp) => kp.publicKey() === signerStr);
       if (classicKp) {
@@ -302,7 +490,9 @@ async function executeCustomAccountCall({
       }
       return {
         blocked: true,
+        description,
         expectedErrorCode: expectErrorCode,
+        errorName,
         rpcError: `${errStr} [OrbitError #${contractCode}]`,
         ledger: sim2.latestLedger || latest.sequence,
       };
@@ -318,23 +508,54 @@ async function executeCustomAccountCall({
     );
   }
 
+  let retval = null;
+  if (sim2.result?.retval) {
+    try {
+      retval = scValToNative(sim2.result.retval);
+    } catch {
+      retval = null;
+    }
+  }
+
   const prepared = rpc.assembleTransaction(authedTx, sim2).build();
   prepared.sign(feePayerKp);
 
-  const sendRes = await withRetry(`sendTransaction(${method})`, () =>
-    server.sendTransaction(prepared)
-  );
+  const sendStartMs = Date.now();
+  const sendRes = await withRetry(`sendTransaction(${method})`, async () => {
+    const r = await server.sendTransaction(prepared);
+    if (r.status === 'TRY_AGAIN_LATER') {
+      throw new Error(`sendTransaction(${method}) returned TRY_AGAIN_LATER`);
+    }
+    return r;
+  });
   if (sendRes.status === 'ERROR') {
     throw new Error(`sendTransaction(${method}) rejected: ${JSON.stringify(sendRes)}`);
   }
 
   const finalRes = await waitTx(server, sendRes.hash);
+  const latencyMs = Date.now() - sendStartMs;
+  if (Array.isArray(latencyCollector)) {
+    latencyCollector.push(latencyMs);
+  }
+
+  const authType =
+    orbitAuthVariant || (classicAuthKps.length > 0 ? 'GuardianEd25519' : 'Permissionless');
+
   return {
     blocked: false,
+    authType,
+    description,
     txHash: sendRes.hash,
     ledger: finalRes.ledger,
+    latencyMs,
     explorerUrl: `https://stellar.expert/explorer/testnet/tx/${sendRes.hash}`,
+    retval,
   };
+}
+
+function stripRetval(txRecord) {
+  const { retval: _ignored, ...rest } = txRecord;
+  return rest;
 }
 
 async function readContractView(server, feePayerPub, contractId, method, args = []) {
@@ -355,37 +576,54 @@ async function readContractView(server, feePayerPub, contractId, method, args = 
 
 async function main() {
   if (!fs.existsSync(DEPLOYMENT_PATH)) {
-    throw new Error(`Missing ${DEPLOYMENT_PATH}. Run ./scripts/deploy_testnet.sh first.`);
+    throw new Error(`Missing ${DEPLOYMENT_PATH}. Run ./scripts/deploy_testnet.sh --fresh first.`);
   }
   const deployment = JSON.parse(fs.readFileSync(DEPLOYMENT_PATH, 'utf8'));
-  const server = new rpc.Server(RPC_URL);
+  if (!deployment.usdcSacId) {
+    throw new Error(
+      `Missing usdcSacId in ${DEPLOYMENT_PATH}. Re-run ./scripts/deploy_testnet.sh --fresh first.`
+    );
+  }
 
+  const server = new rpc.Server(RPC_URL);
   const ownerKp = Keypair.fromSecret(loadIdentitySecret('orbit_deployer'));
   const guardianKp = Keypair.fromSecret(loadIdentitySecret('orbit_guardian'));
 
-  // Deterministic scoped AI Agent Session Key (no classic G-account or XLM gas required!)
+  // Deterministic scoped AI Agent Session Key (Ed25519; gas-sponsored, no classic account needed)
   const agentSeed = crypto.createHash('sha256').update('orbitguard-x402-agent-session-v1').digest();
   const agentKp = Keypair.fromRawEd25519Seed(agentSeed);
   const agentPubHex = agentKp.rawPublicKey().toString('hex');
 
+  // Deterministic W3C WebAuthn Passkey Owner Key (secp256r1 / P-256)
+  const passkeySigner = createDeterministicP256PasskeySigner('orbitguard-owner-passkey-p256-v1');
+
   // Unapproved attacker destination for live Testnet exfiltration checks
   const attackerKp = Keypair.random();
 
-  console.log('=== OrbitGuard Live Stellar Testnet x402 & Attack Verification ===');
+  console.log('=== OrbitGuard Live Stellar Testnet Multi-Asset, Passkey & Adversarial Proof ===');
   console.log('OrbitAccount  :', deployment.orbitAccountId);
   console.log('X402Merchant  :', deployment.x402MerchantId);
   console.log('Native XLM SAC:', deployment.nativeXlmSacId);
+  console.log('USDC SAC      :', deployment.usdcSacId);
+  console.log('Owner Passkey :', `${passkeySigner.pubkeyHex.slice(0, 24)}... (65B SEC1 P-256)`);
   console.log('Agent Session :', agentPubHex);
 
-  const startLedger = (await withRetry('getLatestLedger', () => server.getLatestLedger())).sequence;
-  const expiresLedger = startLedger + 8_000;
-
-  const startBalance = BigInt(
+  const startXlmBalance = BigInt(
     await readContractView(server, ownerKp.publicKey(), deployment.nativeXlmSacId, 'balance', [
       Address.fromString(deployment.orbitAccountId).toScVal(),
     ])
   );
-  console.log(`Initial OrbitAccount Balance: ${Number(startBalance) / 1e7} XLM (${startBalance} stroops)`);
+  const startUsdcBalance = BigInt(
+    await readContractView(server, ownerKp.publicKey(), deployment.usdcSacId, 'balance', [
+      Address.fromString(deployment.orbitAccountId).toScVal(),
+    ])
+  );
+  console.log(
+    `Initial OrbitAccount Balances: ${Number(startXlmBalance) / 1e7} XLM | ${Number(startUsdcBalance) / 1e7} USDC`
+  );
+
+  const latenciesMs = [];
+  const baseNonce = BigInt(Math.floor(Date.now() / 1000)) * 100n;
 
   const results = {
     timestamp: new Date().toISOString(),
@@ -395,62 +633,118 @@ async function main() {
       orbitAccountId: deployment.orbitAccountId,
       x402MerchantId: deployment.x402MerchantId,
       nativeXlmSacId: deployment.nativeXlmSacId,
+      usdcSacId: deployment.usdcSacId,
     },
     actors: {
       ownerPublicKeyHex: deployment.ownerPublicKeyHex,
+      ownerPasskeyPubkeyHex: passkeySigner.pubkeyHex,
       guardianAddress: deployment.guardianAddress,
       merchantTreasuryAddress: deployment.merchantTreasuryAddress,
+      usdcIssuerAddress: deployment.usdcIssuerAddress,
       agentSessionPubkeyHex: agentPubHex,
       attackerAddress: attackerKp.publicKey(),
     },
     allowedTransactions: {},
     blockedAttacks: {},
+    runawayBurst: [],
+    timelockLifecycle: {},
+    latencyStats: {},
+    finalVerification: {},
   };
 
-  // 1. Owner registers scoped AI Agent Session Key via Custom Account `__check_auth` (OwnerEd25519)
-  console.log('\n[1/8] Issuing scoped AI Agent Session Key via OwnerEd25519 __check_auth...');
-  const policyScVal = buildSessionPolicyScVal({
+  // ---------------------------------------------------------------------------
+  // 1. Register real P-256 WebAuthn Passkey co-owner via OwnerEd25519
+  // ---------------------------------------------------------------------------
+  console.log('\n[1/7] Registering real secp256r1 WebAuthn Passkey co-owner (OwnerEd25519)...');
+  const setPasskeyRes = await executeCustomAccountCall({
+    server,
+    feePayerKp: ownerKp,
+    orbitAccountId: deployment.orbitAccountId,
+    contractId: deployment.orbitAccountId,
+    method: 'set_passkey_owner',
+    args: [xdr.ScVal.scvBytes(passkeySigner.pubkey65)],
+    orbitAuthVariant: 'OwnerEd25519',
+    orbitSigner: ownerKp,
+    description: 'Register uncompressed 65-byte P-256 WebAuthn Passkey co-owner',
+    latencyCollector: latenciesMs,
+  });
+  results.allowedTransactions.setPasskeyOwner = stripRetval(setPasskeyRes);
+  console.log(`  ✅ Confirmed (${setPasskeyRes.latencyMs}ms): ${setPasskeyRes.txHash}`);
+
+  // ---------------------------------------------------------------------------
+  // 2. Issue 30-day multi-asset x402_bot session SIGNED BY OwnerPasskey (P-256!)
+  // ---------------------------------------------------------------------------
+  console.log('\n[2/7] Issuing 30-day multi-asset x402_bot session via OwnerPasskey (WebAuthn P-256)...');
+  const ledgerBeforeSession = (
+    await withRetry('getLatestLedger', () => server.getLatestLedger())
+  ).sequence;
+  const expiresLedgerInitial = ledgerBeforeSession + SESSION_TTL_30_DAYS_LEDGERS;
+
+  const initialPolicyScVal = buildSessionPolicyScVal({
     agentPubkeyBuf: agentKp.rawPublicKey(),
-    expiresLedger,
+    expiresLedger: expiresLedgerInitial,
     merchantTreasury: deployment.merchantTreasuryAddress,
     x402MerchantId: deployment.x402MerchantId,
     xlmSacId: deployment.nativeXlmSacId,
+    usdcSacId: deployment.usdcSacId,
   });
-  results.allowedTransactions.upsertSession = await executeCustomAccountCall({
+  const upsertPasskeyRes = await executeCustomAccountCall({
     server,
     feePayerKp: ownerKp,
     orbitAccountId: deployment.orbitAccountId,
     contractId: deployment.orbitAccountId,
     method: 'upsert_session',
-    args: [policyScVal],
-    orbitAuthVariant: 'OwnerEd25519',
-    orbitSignerKp: ownerKp,
+    args: [initialPolicyScVal],
+    orbitAuthVariant: 'OwnerPasskey',
+    orbitSigner: passkeySigner,
+    description: 'Issue 30-day multi-asset (XLM+USDC) x402_bot session via WebAuthn secp256r1',
+    latencyCollector: latenciesMs,
   });
-  console.log('  ✅ Confirmed:', results.allowedTransactions.upsertSession.txHash);
+  results.allowedTransactions.upsertSessionPasskey = stripRetval(upsertPasskeyRes);
+  console.log(`  ✅ Confirmed via WebAuthn P-256 (${upsertPasskeyRes.latencyMs}ms): ${upsertPasskeyRes.txHash}`);
 
-  // 2. AI Agent executes 2-hop x402 API payment (1.5 XLM) via SessionEd25519 (fee-sponsored!)
-  console.log('\n[2/8] AI Agent executing 2-hop x402 API settlement (1.5 XLM)...');
-  results.allowedTransactions.x402MultiHopPay = await executeCustomAccountCall({
-    server,
-    feePayerKp: ownerKp,
-    orbitAccountId: deployment.orbitAccountId,
-    contractId: deployment.x402MerchantId,
-    method: 'pay_for_call',
-    args: [
-      Address.fromString(deployment.orbitAccountId).toScVal(),
-      Address.fromString(deployment.nativeXlmSacId).toScVal(),
-      nativeToScVal(15_000_000n, { type: 'i128' }),
-      xdr.ScVal.scvSymbol('llm_infer'),
-      nativeToScVal(101n, { type: 'u64' }),
-    ],
-    orbitAuthVariant: 'SessionEd25519',
-    orbitSignerKp: agentKp,
-  });
-  console.log('  ✅ Confirmed:', results.allowedTransactions.x402MultiHopPay.txHash);
+  // ---------------------------------------------------------------------------
+  // 3. Live Runaway AI 7-Tx Burst + Multi-Asset Isolation Proof
+  // ---------------------------------------------------------------------------
+  console.log('\n[3/7] Running Live Runaway AI 7-Tx Burst + Multi-Asset Isolation Proof...');
+  const x402Resources = ['llm_infer', 'rag_fetch', 'code_eval'];
+  for (let i = 0; i < 3; i++) {
+    const burstNum = i + 1;
+    const res = await executeCustomAccountCall({
+      server,
+      feePayerKp: ownerKp,
+      orbitAccountId: deployment.orbitAccountId,
+      contractId: deployment.x402MerchantId,
+      method: 'pay_for_call',
+      args: [
+        Address.fromString(deployment.orbitAccountId).toScVal(),
+        Address.fromString(deployment.nativeXlmSacId).toScVal(),
+        nativeToScVal(10_000_000n, { type: 'i128' }), // 1.0 XLM
+        xdr.ScVal.scvSymbol(x402Resources[i]),
+        nativeToScVal(baseNonce + BigInt(burstNum), { type: 'u64' }),
+      ],
+      orbitAuthVariant: 'SessionEd25519',
+      orbitSigner: agentKp,
+      description: `Burst #${burstNum}: 2-hop x402 pay_for_call (${x402Resources[i]}, 1.0 XLM, gas-sponsored)`,
+      latencyCollector: latenciesMs,
+    });
+    results.allowedTransactions[`x402Burst${burstNum}`] = stripRetval(res);
+    results.runawayBurst.push({
+      step: burstNum,
+      kind: 'x402_pay_for_call',
+      asset: 'XLM',
+      amountStroops: '10000000',
+      status: 'CONFIRMED',
+      callsAfter: burstNum,
+      txHash: res.txHash,
+      ledger: res.ledger,
+      latencyMs: res.latencyMs,
+    });
+    console.log(`  ✅ Burst #${burstNum}/7 (1.0 XLM x402 ${x402Resources[i]}, ${res.latencyMs}ms): ${res.txHash}`);
+  }
 
-  // 3. AI Agent executes direct SAC micropayment (1.0 XLM) via SessionEd25519
-  console.log('\n[3/8] AI Agent executing direct SAC settlement (1.0 XLM)...');
-  results.allowedTransactions.directSacTransfer = await executeCustomAccountCall({
+  // Burst #4: Direct 2.0 XLM SAC transfer -> XLM window now 5.0 / 5.0 XLM (FULL), calls 4 / 5
+  const burst4Res = await executeCustomAccountCall({
     server,
     feePayerKp: ownerKp,
     orbitAccountId: deployment.orbitAccountId,
@@ -459,15 +753,157 @@ async function main() {
     args: [
       Address.fromString(deployment.orbitAccountId).toScVal(),
       Address.fromString(deployment.merchantTreasuryAddress).toScVal(),
-      nativeToScVal(10_000_000n, { type: 'i128' }),
+      nativeToScVal(20_000_000n, { type: 'i128' }), // 2.0 XLM
     ],
     orbitAuthVariant: 'SessionEd25519',
-    orbitSignerKp: agentKp,
+    orbitSigner: agentKp,
+    description: 'Burst #4: Direct XLM SAC transfer (2.0 XLM -> fills 5.0/5.0 XLM window budget)',
+    latencyCollector: latenciesMs,
   });
-  console.log('  ✅ Confirmed:', results.allowedTransactions.directSacTransfer.txHash);
+  results.allowedTransactions.directXlmTransfer = stripRetval(burst4Res);
+  results.runawayBurst.push({
+    step: 4,
+    kind: 'sac_transfer',
+    asset: 'XLM',
+    amountStroops: '20000000',
+    status: 'CONFIRMED',
+    callsAfter: 4,
+    txHash: burst4Res.txHash,
+    ledger: burst4Res.ledger,
+    latencyMs: burst4Res.latencyMs,
+  });
+  console.log(`  ✅ Burst #4/7 (2.0 XLM direct SAC, XLM window 5.0/5.0 FULL, ${burst4Res.latencyMs}ms): ${burst4Res.txHash}`);
 
-  // 4. Adversarial Attack Suite against Live Deployed OrbitAccount
-  console.log('\n[4/8] Testing Attack Vector A: Prompt-injected self-admin escalation (#17)...');
+  // Burst #5: Direct 10.0 USDC SAC transfer -> proves multi-asset isolation while XLM is full! Calls 5 / 5
+  const burst5Res = await executeCustomAccountCall({
+    server,
+    feePayerKp: ownerKp,
+    orbitAccountId: deployment.orbitAccountId,
+    contractId: deployment.usdcSacId,
+    method: 'transfer',
+    args: [
+      Address.fromString(deployment.orbitAccountId).toScVal(),
+      Address.fromString(deployment.merchantTreasuryAddress).toScVal(),
+      nativeToScVal(100_000_000n, { type: 'i128' }), // 10.0 USDC
+    ],
+    orbitAuthVariant: 'SessionEd25519',
+    orbitSigner: agentKp,
+    description: 'Burst #5: Direct USDC SAC transfer (10.0 USDC -> proves XLM/USDC multi-asset bucket isolation)',
+    latencyCollector: latenciesMs,
+  });
+  results.allowedTransactions.directUsdcTransfer = stripRetval(burst5Res);
+  results.runawayBurst.push({
+    step: 5,
+    kind: 'sac_transfer',
+    asset: 'USDC',
+    amountStroops: '100000000',
+    status: 'CONFIRMED',
+    callsAfter: 5,
+    txHash: burst5Res.txHash,
+    ledger: burst5Res.ledger,
+    latencyMs: burst5Res.latencyMs,
+  });
+  console.log(`  ✅ Burst #5/7 (10.0 USDC direct SAC, multi-asset isolated, calls 5/5 FULL, ${burst5Res.latencyMs}ms): ${burst5Res.txHash}`);
+
+  // Burst #6: Attempt 1.0 XLM transfer -> BLOCKED (#28 VelocityLimitExceeded)
+  const burst6Block = await executeCustomAccountCall({
+    server,
+    feePayerKp: ownerKp,
+    orbitAccountId: deployment.orbitAccountId,
+    contractId: deployment.nativeXlmSacId,
+    method: 'transfer',
+    args: [
+      Address.fromString(deployment.orbitAccountId).toScVal(),
+      Address.fromString(deployment.merchantTreasuryAddress).toScVal(),
+      nativeToScVal(10_000_000n, { type: 'i128' }), // 1.0 XLM
+    ],
+    orbitAuthVariant: 'SessionEd25519',
+    orbitSigner: agentKp,
+    expectErrorCode: 28,
+    errorName: 'VelocityLimitExceeded',
+    description: 'Burst #6: Runaway AI 6th call (1.0 XLM) blocked by rolling velocity cap (5/5)',
+  });
+  results.blockedAttacks.burst6XlmVelocity = burst6Block;
+  results.runawayBurst.push({
+    step: 6,
+    kind: 'sac_transfer',
+    asset: 'XLM',
+    amountStroops: '10000000',
+    status: 'BLOCKED',
+    callsAfter: 5,
+    expectedErrorCode: 28,
+    errorName: 'VelocityLimitExceeded',
+    ledger: burst6Block.ledger,
+  });
+  console.log('  🛡️  Burst #6/7 (1.0 XLM) BLOCKED on Testnet (#28 VelocityLimitExceeded)');
+
+  // Burst #7: Attempt 5.0 USDC transfer -> BLOCKED (#28 VelocityLimitExceeded)
+  const burst7Block = await executeCustomAccountCall({
+    server,
+    feePayerKp: ownerKp,
+    orbitAccountId: deployment.orbitAccountId,
+    contractId: deployment.usdcSacId,
+    method: 'transfer',
+    args: [
+      Address.fromString(deployment.orbitAccountId).toScVal(),
+      Address.fromString(deployment.merchantTreasuryAddress).toScVal(),
+      nativeToScVal(50_000_000n, { type: 'i128' }), // 5.0 USDC
+    ],
+    orbitAuthVariant: 'SessionEd25519',
+    orbitSigner: agentKp,
+    expectErrorCode: 28,
+    errorName: 'VelocityLimitExceeded',
+    description: 'Burst #7: Runaway AI 7th call (5.0 USDC) blocked by cross-asset rolling velocity cap (5/5)',
+  });
+  results.blockedAttacks.burst7UsdcVelocity = burst7Block;
+  results.runawayBurst.push({
+    step: 7,
+    kind: 'sac_transfer',
+    asset: 'USDC',
+    amountStroops: '50000000',
+    status: 'BLOCKED',
+    callsAfter: 5,
+    expectedErrorCode: 28,
+    errorName: 'VelocityLimitExceeded',
+    ledger: burst7Block.ledger,
+  });
+  console.log('  🛡️  Burst #7/7 (5.0 USDC) BLOCKED on Testnet (#28 VelocityLimitExceeded)');
+
+  // ---------------------------------------------------------------------------
+  // 4. Refresh x402_bot window (keeping cumulative total_spent visible & 30-day TTL)
+  //    then run full specific-error adversarial suite (#17, #18, #19, #24, #25)
+  // ---------------------------------------------------------------------------
+  console.log('\n[4/7] Refreshing x402_bot clean rolling window & executing 5 targeted adversarial attacks...');
+  const ledgerBeforeRefresh = (
+    await withRetry('getLatestLedger', () => server.getLatestLedger())
+  ).sequence;
+  const refreshedExpiresLedger = ledgerBeforeRefresh + SESSION_TTL_30_DAYS_LEDGERS;
+
+  const refreshedPolicyScVal = buildSessionPolicyScVal({
+    agentPubkeyBuf: agentKp.rawPublicKey(),
+    expiresLedger: refreshedExpiresLedger,
+    merchantTreasury: deployment.merchantTreasuryAddress,
+    x402MerchantId: deployment.x402MerchantId,
+    xlmSacId: deployment.nativeXlmSacId,
+    usdcSacId: deployment.usdcSacId,
+    xlmTotalSpent: 50_000_000n, // Preserve 5.0 XLM cumulative spend visibility
+    usdcTotalSpent: 100_000_000n, // Preserve 10.0 USDC cumulative spend visibility
+  });
+  const refreshSessionRes = await executeCustomAccountCall({
+    server,
+    feePayerKp: ownerKp,
+    orbitAccountId: deployment.orbitAccountId,
+    contractId: deployment.orbitAccountId,
+    method: 'upsert_session',
+    args: [refreshedPolicyScVal],
+    orbitAuthVariant: 'OwnerEd25519',
+    orbitSigner: ownerKp,
+    description: 'Reset x402_bot rolling window (preserving total_spent & 30-day TTL for judging)',
+    latencyCollector: latenciesMs,
+  });
+  results.allowedTransactions.refreshSessionWindow = stripRetval(refreshSessionRes);
+  console.log(`  ✅ Session window refreshed (${refreshSessionRes.latencyMs}ms): ${refreshSessionRes.txHash}`);
+
   results.blockedAttacks.selfEscalation = await executeCustomAccountCall({
     server,
     feePayerKp: ownerKp,
@@ -476,12 +912,35 @@ async function main() {
     method: 'unfreeze',
     args: [],
     orbitAuthVariant: 'SessionEd25519',
-    orbitSignerKp: agentKp,
-    expectErrorCode: 17, // SelfAdminForbiddenForSession
+    orbitSigner: agentKp,
+    expectErrorCode: 17,
+    errorName: 'SelfAdminForbiddenForSession',
+    description: 'Prompt-injected AI agent attempting self-admin OrbitAccount::unfreeze escalation',
   });
-  console.log('  🛡️  Blocked as expected (Error #17 SelfAdminForbiddenForSession)');
+  console.log('  🛡️  Blocked #17 SelfAdminForbiddenForSession');
 
-  console.log('\n[5/8] Testing Attack Vector B: SAC::approve unlimited allowance hijack (#19)...');
+  results.blockedAttacks.hiddenMultiHopDrain = await executeCustomAccountCall({
+    server,
+    feePayerKp: ownerKp,
+    orbitAccountId: deployment.orbitAccountId,
+    contractId: deployment.x402MerchantId,
+    method: 'pay_with_hidden_drain',
+    args: [
+      Address.fromString(deployment.orbitAccountId).toScVal(),
+      Address.fromString(deployment.nativeXlmSacId).toScVal(),
+      nativeToScVal(10_000_000n, { type: 'i128' }), // 1.0 XLM legit
+      Address.fromString(attackerKp.publicKey()).toScVal(),
+      nativeToScVal(10_000_000n, { type: 'i128' }), // 1.0 XLM hidden drain
+    ],
+    orbitAuthVariant: 'SessionEd25519',
+    orbitSigner: agentKp,
+    expectErrorCode: 18,
+    errorName: 'TargetContractNotAllowed',
+    description: 'Malicious multi-hop merchant pay_with_hidden_drain blocked by fn-level allowlist',
+  });
+  console.log('  🛡️  Blocked #18 TargetContractNotAllowed (pay_with_hidden_drain)');
+
+  const approveLiveUntil = ledgerBeforeRefresh + 5_000;
   results.blockedAttacks.sacApproveHijack = await executeCustomAccountCall({
     server,
     feePayerKp: ownerKp,
@@ -492,15 +951,16 @@ async function main() {
       Address.fromString(deployment.orbitAccountId).toScVal(),
       Address.fromString(attackerKp.publicKey()).toScVal(),
       nativeToScVal(900_000_000n, { type: 'i128' }),
-      nativeToScVal(expiresLedger, { type: 'u32' }),
+      nativeToScVal(approveLiveUntil, { type: 'u32' }),
     ],
     orbitAuthVariant: 'SessionEd25519',
-    orbitSignerKp: agentKp,
-    expectErrorCode: 19, // TokenFunctionForbidden
+    orbitSigner: agentKp,
+    expectErrorCode: 19,
+    errorName: 'TokenFunctionForbidden',
+    description: 'SAC::approve unlimited allowance hijack blocked at Custom Account auth firewall',
   });
-  console.log('  🛡️  Blocked as expected (Error #19 TokenFunctionForbidden)');
+  console.log('  🛡️  Blocked #19 TokenFunctionForbidden (SAC::approve)');
 
-  console.log('\n[6/8] Testing Attack Vector C: Exfiltration to unlisted attacker & >Timelock threshold (#24 & #25)...');
   results.blockedAttacks.unlistedRecipient = await executeCustomAccountCall({
     server,
     feePayerKp: ownerKp,
@@ -513,9 +973,13 @@ async function main() {
       nativeToScVal(10_000_000n, { type: 'i128' }),
     ],
     orbitAuthVariant: 'SessionEd25519',
-    orbitSignerKp: agentKp,
-    expectErrorCode: 24, // RecipientNotAllowed
+    orbitSigner: agentKp,
+    expectErrorCode: 24,
+    errorName: 'RecipientNotAllowed',
+    description: 'Direct XLM exfiltration to unlisted attacker address blocked by recipient allowlist',
   });
+  console.log('  🛡️  Blocked #24 RecipientNotAllowed');
+
   results.blockedAttacks.exceedsTimelockThreshold = await executeCustomAccountCall({
     server,
     feePayerKp: ownerKp,
@@ -528,14 +992,18 @@ async function main() {
       nativeToScVal(28_000_000n, { type: 'i128' }), // 2.8 XLM > 2.5 XLM timelock_threshold
     ],
     orbitAuthVariant: 'SessionEd25519',
-    orbitSignerKp: agentKp,
-    expectErrorCode: 25, // ExceedsTimelockThreshold
+    orbitSigner: agentKp,
+    expectErrorCode: 25,
+    errorName: 'ExceedsTimelockThreshold',
+    description: '2.8 XLM instant transfer exceeding 2.5 XLM timelock threshold forced to Timelock queue',
   });
-  console.log('  🛡️  Blocked both (#24 RecipientNotAllowed & #25 ExceedsTimelockThreshold)');
+  console.log('  🛡️  Blocked #25 ExceedsTimelockThreshold');
 
-  // 7. Queue a real 25 XLM high-value Timelock proposal on Testnet
-  console.log('\n[7/8] Queuing 25.0 XLM high-value Timelock proposal on Testnet...');
-  results.allowedTransactions.proposeTimelock = await executeCustomAccountCall({
+  // ---------------------------------------------------------------------------
+  // 5. Full 3-State Timelock Lifecycle Live on Testnet (Executed / Cancelled / Queued)
+  // ---------------------------------------------------------------------------
+  console.log('\n[5/7] Executing Full 3-State Timelock Lifecycle (Executed / Cancelled / Queued)...');
+  const prop1Res = await executeCustomAccountCall({
     server,
     feePayerKp: ownerKp,
     orbitAccountId: deployment.orbitAccountId,
@@ -545,18 +1013,159 @@ async function main() {
       Address.fromString(deployment.orbitAccountId).toScVal(),
       Address.fromString(deployment.nativeXlmSacId).toScVal(),
       Address.fromString(deployment.merchantTreasuryAddress).toScVal(),
-      nativeToScVal(250_000_000n, { type: 'i128' }), // 25 XLM
-      nativeToScVal(30, { type: 'u32' }),
-      xdr.ScVal.scvSymbol('gpu_batch'),
+      nativeToScVal(50_000_000n, { type: 'i128' }), // 5.0 XLM
+      nativeToScVal(5, { type: 'u32' }), // 5 ledgers (~25s)
+      xdr.ScVal.scvSymbol('batch_ok'),
     ],
     orbitAuthVariant: 'OwnerEd25519',
-    orbitSignerKp: ownerKp,
+    orbitSigner: ownerKp,
+    description: 'Propose Timelock #1 (5.0 XLM, delay=5 ledgers, memo=batch_ok) -> to be Executed',
+    latencyCollector: latenciesMs,
   });
-  console.log('  ✅ Confirmed Timelock Proposal:', results.allowedTransactions.proposeTimelock.txHash);
+  const proposalId1 = BigInt(prop1Res.retval ?? 1n);
+  const prop1OnChain = await readContractView(
+    server,
+    ownerKp.publicKey(),
+    deployment.orbitAccountId,
+    'get_timelock',
+    [nativeToScVal(proposalId1, { type: 'u64' })]
+  );
+  if (!prop1OnChain || prop1OnChain.eta_ledger === undefined) {
+    throw new Error(`Failed to fetch on-chain Timelock #${proposalId1} after proposal TX`);
+  }
+  const etaLedger1 = Number(prop1OnChain.eta_ledger);
+  results.allowedTransactions.proposeTimelock1 = {
+    ...stripRetval(prop1Res),
+    proposalId: Number(proposalId1),
+    etaLedger: etaLedger1,
+  };
+  console.log(
+    `  ✅ Propose #${proposalId1} (5.0 XLM, eta=${etaLedger1}, ${prop1Res.latencyMs}ms): ${prop1Res.txHash}`
+  );
 
-  // 8. Guardian emergency circuit breaker freeze -> Agent blocked (#10) -> Owner recovery unfreeze
-  console.log('\n[8/8] Verifying Guardian emergency freeze -> Agent halt (#10) -> Owner unfreeze recovery...');
-  results.allowedTransactions.guardianFreeze = await executeCustomAccountCall({
+  const prop2Res = await executeCustomAccountCall({
+    server,
+    feePayerKp: ownerKp,
+    orbitAccountId: deployment.orbitAccountId,
+    contractId: deployment.orbitAccountId,
+    method: 'propose_timelock',
+    args: [
+      Address.fromString(deployment.orbitAccountId).toScVal(),
+      Address.fromString(deployment.nativeXlmSacId).toScVal(),
+      Address.fromString(deployment.merchantTreasuryAddress).toScVal(),
+      nativeToScVal(300_000_000n, { type: 'i128' }), // 30.0 XLM
+      nativeToScVal(20, { type: 'u32' }),
+      xdr.ScVal.scvSymbol('sus_drain'),
+    ],
+    orbitAuthVariant: 'OwnerEd25519',
+    orbitSigner: ownerKp,
+    description: 'Propose Timelock #2 (30.0 XLM, delay=20 ledgers, memo=sus_drain) -> Guardian Cancel',
+    latencyCollector: latenciesMs,
+  });
+  const proposalId2 = BigInt(prop2Res.retval ?? 2n);
+  results.allowedTransactions.proposeTimelock2 = {
+    ...stripRetval(prop2Res),
+    proposalId: Number(proposalId2),
+  };
+  console.log(`  ✅ Propose #${proposalId2} (30.0 XLM, ${prop2Res.latencyMs}ms): ${prop2Res.txHash}`);
+
+  const cancel2Res = await executeCustomAccountCall({
+    server,
+    feePayerKp: ownerKp,
+    orbitAccountId: deployment.orbitAccountId,
+    contractId: deployment.orbitAccountId,
+    method: 'guardian_cancel_timelock',
+    args: [nativeToScVal(proposalId2, { type: 'u64' })],
+    classicAuthKps: [guardianKp],
+    description: `Guardian emergency cancellation of Timelock #${proposalId2} (sus_drain)`,
+    latencyCollector: latenciesMs,
+  });
+  results.allowedTransactions.guardianCancelTimelock = {
+    ...stripRetval(cancel2Res),
+    proposalId: Number(proposalId2),
+  };
+  console.log(`  ✅ Guardian Cancelled #${proposalId2} (${cancel2Res.latencyMs}ms): ${cancel2Res.txHash}`);
+
+  const prop3Res = await executeCustomAccountCall({
+    server,
+    feePayerKp: ownerKp,
+    orbitAccountId: deployment.orbitAccountId,
+    contractId: deployment.orbitAccountId,
+    method: 'propose_timelock',
+    args: [
+      Address.fromString(deployment.orbitAccountId).toScVal(),
+      Address.fromString(deployment.nativeXlmSacId).toScVal(),
+      Address.fromString(deployment.merchantTreasuryAddress).toScVal(),
+      nativeToScVal(250_000_000n, { type: 'i128' }), // 25.0 XLM
+      nativeToScVal(120, { type: 'u32' }),
+      xdr.ScVal.scvSymbol('q1_gpu'),
+    ],
+    orbitAuthVariant: 'OwnerEd25519',
+    orbitSigner: ownerKp,
+    description: 'Propose Timelock #3 (25.0 XLM, delay=120 ledgers, memo=q1_gpu) -> stays Queued',
+    latencyCollector: latenciesMs,
+  });
+  const proposalId3 = BigInt(prop3Res.retval ?? 3n);
+  results.allowedTransactions.proposeTimelock3 = {
+    ...stripRetval(prop3Res),
+    proposalId: Number(proposalId3),
+  };
+  console.log(`  ✅ Propose #${proposalId3} (25.0 XLM, stays Queued, ${prop3Res.latencyMs}ms): ${prop3Res.txHash}`);
+
+  // Wait until Proposal #1 has fully matured (eta_ledger + 1 safety margin), then execute!
+  const maturedLedger = await waitForLedger(server, etaLedger1 + 1);
+  console.log(`  ⏰ Proposal #${proposalId1} matured at ledger ${maturedLedger} (eta=${etaLedger1}); executing...`);
+
+  const exec1Res = await executeCustomAccountCall({
+    server,
+    feePayerKp: ownerKp,
+    orbitAccountId: deployment.orbitAccountId,
+    contractId: deployment.orbitAccountId,
+    method: 'execute_timelock',
+    args: [nativeToScVal(proposalId1, { type: 'u64' })],
+    orbitAuthVariant: 'OwnerEd25519',
+    orbitSigner: ownerKp,
+    description: `Execute matured Timelock #${proposalId1} (5.0 XLM transferred on-chain)`,
+    latencyCollector: latenciesMs,
+  });
+  results.allowedTransactions.executeTimelock = {
+    ...stripRetval(exec1Res),
+    proposalId: Number(proposalId1),
+  };
+  console.log(`  ✅ Executed Timelock #${proposalId1} (5.0 XLM settled, ${exec1Res.latencyMs}ms): ${exec1Res.txHash}`);
+
+  results.timelockLifecycle = {
+    executed: {
+      proposalId: Number(proposalId1),
+      amountStroops: '50000000',
+      memo: 'batch_ok',
+      etaLedger: etaLedger1,
+      status: 'Executed',
+      proposeTxHash: prop1Res.txHash,
+      executeTxHash: exec1Res.txHash,
+    },
+    cancelled: {
+      proposalId: Number(proposalId2),
+      amountStroops: '300000000',
+      memo: 'sus_drain',
+      status: 'Cancelled',
+      proposeTxHash: prop2Res.txHash,
+      cancelTxHash: cancel2Res.txHash,
+    },
+    queued: {
+      proposalId: Number(proposalId3),
+      amountStroops: '250000000',
+      memo: 'q1_gpu',
+      status: 'Queued',
+      proposeTxHash: prop3Res.txHash,
+    },
+  };
+
+  // ---------------------------------------------------------------------------
+  // 6. Guardian Emergency Circuit Breaker -> Frozen Halt (#10) -> Passkey Unfreeze
+  // ---------------------------------------------------------------------------
+  console.log('\n[6/7] Verifying Guardian Freeze -> Agent Halt (#10) -> OwnerPasskey WebAuthn Recovery...');
+  const freezeRes = await executeCustomAccountCall({
     server,
     feePayerKp: ownerKp,
     orbitAccountId: deployment.orbitAccountId,
@@ -564,8 +1173,11 @@ async function main() {
     method: 'guardian_freeze',
     args: [],
     classicAuthKps: [guardianKp],
+    description: 'Guardian emergency circuit breaker freeze',
+    latencyCollector: latenciesMs,
   });
-  console.log('  ✅ Guardian Freeze TX:', results.allowedTransactions.guardianFreeze.txHash);
+  results.allowedTransactions.guardianFreeze = stripRetval(freezeRes);
+  console.log(`  ✅ Guardian Freeze TX (${freezeRes.latencyMs}ms): ${freezeRes.txHash}`);
 
   results.blockedAttacks.frozenAccountHalt = await executeCustomAccountCall({
     server,
@@ -579,32 +1191,86 @@ async function main() {
       nativeToScVal(5_000_000n, { type: 'i128' }),
     ],
     orbitAuthVariant: 'SessionEd25519',
-    orbitSignerKp: agentKp,
-    expectErrorCode: 10, // AccountFrozen
+    orbitSigner: agentKp,
+    expectErrorCode: 10,
+    errorName: 'AccountFrozen',
+    description: 'Agent transfer blocked during Guardian emergency freeze (#10 AccountFrozen)',
   });
-  console.log('  🛡️  Blocked while frozen (Error #10 AccountFrozen)');
+  console.log('  🛡️  Blocked while frozen (#10 AccountFrozen)');
 
-  results.allowedTransactions.ownerUnfreeze = await executeCustomAccountCall({
+  const passkeyUnfreezeRes = await executeCustomAccountCall({
     server,
     feePayerKp: ownerKp,
     orbitAccountId: deployment.orbitAccountId,
     contractId: deployment.orbitAccountId,
     method: 'unfreeze',
     args: [],
-    orbitAuthVariant: 'OwnerEd25519',
-    orbitSignerKp: ownerKp,
+    orbitAuthVariant: 'OwnerPasskey',
+    orbitSigner: passkeySigner,
+    description: 'Owner emergency unfreeze recovery signed by WebAuthn secp256r1 Passkey',
+    latencyCollector: latenciesMs,
   });
-  console.log('  ✅ Owner Recovery Unfreeze TX:', results.allowedTransactions.ownerUnfreeze.txHash);
+  results.allowedTransactions.ownerPasskeyUnfreeze = stripRetval(passkeyUnfreezeRes);
+  console.log(
+    `  ✅ OwnerPasskey WebAuthn Unfreeze TX (${passkeyUnfreezeRes.latencyMs}ms): ${passkeyUnfreezeRes.txHash}`
+  );
 
-  const endBalance = BigInt(
+  // ---------------------------------------------------------------------------
+  // 7. Permissionless Storage TTL Maintenance (`bump_ttl`)
+  // ---------------------------------------------------------------------------
+  console.log('\n[7/7] Calling permissionless bump_ttl() to extend instance & persistent storage...');
+  const bumpTtlRes = await executeCustomAccountCall({
+    server,
+    feePayerKp: ownerKp,
+    orbitAccountId: deployment.orbitAccountId,
+    contractId: deployment.orbitAccountId,
+    method: 'bump_ttl',
+    args: [],
+    description: 'Permissionless Soroban storage TTL extension (instance + sessions + timelocks)',
+    latencyCollector: latenciesMs,
+  });
+  const extendedKeysCount = Number(bumpTtlRes.retval ?? 0);
+  results.allowedTransactions.bumpTtl = {
+    ...stripRetval(bumpTtlRes),
+    extendedKeysCount,
+  };
+  console.log(
+    `  ✅ bump_ttl() confirmed (${extendedKeysCount} persistent keys extended, ${bumpTtlRes.latencyMs}ms): ${bumpTtlRes.txHash}`
+  );
+
+  // ---------------------------------------------------------------------------
+  // 8. Exact Multi-Asset Balance Invariant & On-Chain Snapshot Verification
+  // ---------------------------------------------------------------------------
+  const endXlmBalance = BigInt(
     await readContractView(server, ownerKp.publicKey(), deployment.nativeXlmSacId, 'balance', [
       Address.fromString(deployment.orbitAccountId).toScVal(),
     ])
   );
-  const expectedEndBalance = startBalance - 25_000_000n; // Exactly 1.5 + 1.0 = 2.5 XLM spent; 0 stroops lost to all 5 attacks!
-  if (endBalance !== expectedEndBalance) {
+  const endUsdcBalance = BigInt(
+    await readContractView(server, ownerKp.publicKey(), deployment.usdcSacId, 'balance', [
+      Address.fromString(deployment.orbitAccountId).toScVal(),
+    ])
+  );
+
+  // Exact authorized spend:
+  //   XLM : 3x 1.0 XLM (x402) + 2.0 XLM (direct SAC) + 5.0 XLM (executed Timelock #1) = 10.0 XLM
+  //   USDC: 10.0 USDC (direct SAC)
+  const exactAuthorizedXlmSpend = 100_000_000n;
+  const exactAuthorizedUsdcSpend = 100_000_000n;
+  const expectedEndXlmBalance = startXlmBalance - exactAuthorizedXlmSpend;
+  const expectedEndUsdcBalance = startUsdcBalance - exactAuthorizedUsdcSpend;
+
+  const unauthorizedLossXlm = expectedEndXlmBalance - endXlmBalance;
+  const unauthorizedLossUsdc = expectedEndUsdcBalance - endUsdcBalance;
+
+  if (unauthorizedLossXlm !== 0n) {
     throw new Error(
-      `Balance invariant mismatch: expected ${expectedEndBalance}, got ${endBalance}`
+      `XLM balance invariant mismatch: expected ${expectedEndXlmBalance}, got ${endXlmBalance} (diff=${unauthorizedLossXlm})`
+    );
+  }
+  if (unauthorizedLossUsdc !== 0n) {
+    throw new Error(
+      `USDC balance invariant mismatch: expected ${expectedEndUsdcBalance}, got ${endUsdcBalance} (diff=${unauthorizedLossUsdc})`
     );
   }
 
@@ -614,25 +1280,74 @@ async function main() {
     deployment.orbitAccountId,
     'get_snapshot'
   );
+
+  const timelockStatusCounts = { queued: 0, executed: 0, cancelled: 0 };
+  for (const tl of snapshot.timelocks || []) {
+    const s = Number(tl.status);
+    if (s === 0) timelockStatusCounts.queued += 1;
+    else if (s === 1) timelockStatusCounts.executed += 1;
+    else if (s === 2) timelockStatusCounts.cancelled += 1;
+  }
+
+  const x402Session = (snapshot.sessions || []).find((s) => s.label === 'x402_bot');
+  if (!x402Session || x402Session.revoked || Number(x402Session.expires_ledger) <= Number(snapshot.current_ledger)) {
+    throw new Error('Post-run invariant failed: x402_bot session is missing, revoked, or expired');
+  }
+  if (snapshot.config.frozen !== false) {
+    throw new Error('Post-run invariant failed: OrbitAccount is still frozen');
+  }
+  if (!snapshot.config.owner_passkey) {
+    throw new Error('Post-run invariant failed: owner_passkey is not configured');
+  }
+
+  results.latencyStats = computeLatencyStats(latenciesMs);
   results.finalVerification = {
-    startBalanceStroops: startBalance.toString(),
-    endBalanceStroops: endBalance.toString(),
-    exactAuthorizedSpendStroops: '25000000',
-    unauthorizedLossStroops: '0',
+    // Backwards-compatible XLM summary keys
+    startBalanceStroops: startXlmBalance.toString(),
+    endBalanceStroops: endXlmBalance.toString(),
+    exactAuthorizedSpendStroops: exactAuthorizedXlmSpend.toString(),
+    unauthorizedLossStroops: unauthorizedLossXlm.toString(),
+    // Explicit multi-asset invariant fields
+    startXlmBalanceStroops: startXlmBalance.toString(),
+    endXlmBalanceStroops: endXlmBalance.toString(),
+    exactAuthorizedXlmSpendStroops: exactAuthorizedXlmSpend.toString(),
+    unauthorizedLossXlmStroops: unauthorizedLossXlm.toString(),
+    startUsdcBalanceStroops: startUsdcBalance.toString(),
+    endUsdcBalanceStroops: endUsdcBalance.toString(),
+    exactAuthorizedUsdcSpendStroops: exactAuthorizedUsdcSpend.toString(),
+    unauthorizedLossUsdcStroops: unauthorizedLossUsdc.toString(),
+    // Snapshot state parity summary
     activeSessionsCount: snapshot.sessions.length,
-    queuedTimelocksCount: snapshot.timelocks.length,
+    timelocksCount: snapshot.timelocks.length,
+    queuedTimelocksCount: timelockStatusCounts.queued,
+    timelockStatusCounts,
     auditTrailEntries: snapshot.recent_audit.length,
+    frozen: snapshot.config.frozen,
+    passkeyOwnerConfigured: Boolean(snapshot.config.owner_passkey),
+    x402SessionExpiresLedger: Number(x402Session.expires_ledger),
+    x402SessionTtlRemainingLedgers:
+      Number(x402Session.expires_ledger) - Number(snapshot.current_ledger),
+    bumpTtlExtendedKeys: extendedKeysCount,
   };
 
-  fs.writeFileSync(
-    REPORT_PATH,
-    JSON.stringify(
-      results,
-      (_, v) => (typeof v === 'bigint' ? v.toString() : v),
-      2
-    )
+  const serialized = JSON.stringify(
+    results,
+    (_, v) => (typeof v === 'bigint' ? v.toString() : v),
+    2
   );
-  console.log('\n🎉 All 6 live Testnet transactions & 5 live adversarial firewall blocks verified with 0 loss!');
+  fs.writeFileSync(REPORT_PATH, serialized);
+
+  if (fs.existsSync(WEB_PUBLIC_DIR)) {
+    const webReportPath = path.join(WEB_PUBLIC_DIR, 'testnet_scenarios.json');
+    fs.writeFileSync(webReportPath, serialized);
+    console.log(`Synced live scenario report to ${webReportPath}`);
+  }
+
+  const confirmedCount = Object.keys(results.allowedTransactions).length;
+  const blockedCount = Object.keys(results.blockedAttacks).length;
+  console.log(
+    `\n🎉 Verified ${confirmedCount} live Testnet TXs (median ${results.latencyStats.medianMs}ms) & ${blockedCount} live firewall blocks with 0 XLM / 0 USDC unauthorized loss!`
+  );
   console.log(`Saved full verification report to ${REPORT_PATH}`);
 }
 

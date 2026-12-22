@@ -1,6 +1,6 @@
 use soroban_sdk::{contractevent, Address, BytesN, Env, Symbol, Vec};
 
-use crate::{AuditEntry, StorageKey};
+use crate::{extend_persistent_ttl, AuditEntry, StorageKey};
 
 pub const AUDIT_RING_CAPACITY: u32 = 32;
 
@@ -47,9 +47,9 @@ pub fn record_audit(
     };
 
     env.storage().instance().set(&StorageKey::AuditSeq, &next_seq);
-    env.storage()
-        .persistent()
-        .set(&StorageKey::AuditSlot(slot), &entry);
+    let slot_key = StorageKey::AuditSlot(slot);
+    env.storage().persistent().set(&slot_key, &entry);
+    extend_persistent_ttl(env, &slot_key);
 
     OrbitAuditEvent {
         action,

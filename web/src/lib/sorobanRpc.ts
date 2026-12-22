@@ -17,18 +17,23 @@ export const DEFAULT_PASSPHRASE =
   import.meta.env.VITE_NETWORK_PASSPHRASE || 'Test SDF Network ; September 2015';
 export const DEFAULT_ORBIT_ACCOUNT_ID =
   import.meta.env.VITE_ORBIT_ACCOUNT_ID ||
-  'CATWUIYLO232BUMKEW55DUAHJUSRXYSZSR6PC5NU4YKLVCJS6MDLL3AT';
+  'CAW4QMT26HFH7NX5MV5ZN26FLBTEKRQWAP6DBAKRWXDUP3QTSJWN54TS';
 export const DEFAULT_X402_MERCHANT_ID =
   import.meta.env.VITE_X402_MERCHANT_ID ||
-  'CBZ7LVMOEIE7PQABLUT3RLNKUOD4XGMYBFZUONGNK6FVILTET4C3V7EC';
+  'CAH7S424D6Q4GGMVZK7GQGE6ULDSGM5XS6FSAXDJPQ7WK677FLXHRVYD';
 export const DEFAULT_SAC_TOKEN_ID =
   import.meta.env.VITE_DEMO_SAC_TOKEN_ID ||
   'CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC';
+export const DEFAULT_USDC_SAC_TOKEN_ID = (
+  import.meta.env.VITE_USDC_SAC_TOKEN_ID ||
+  'CDFQO2JL3I6YWA4M4Q2O5GLPUNBTKEGPHL7O5CVDKNUHPKRYU7SZ5EPR'
+).trim();
 
 // Read-only zero-balance simulation source account (valid StrKey G-address for Soroban view calls)
 const READONLY_SOURCE = 'GBYSANW6OXJ6IDNPZW22UGO27W7V5RDIR6B2B7KJSEIH5XAZTWOYUUT4';
 
 export interface LiveTokenCap {
+  token: string;
   max_per_tx: bigint;
   timelock_threshold: bigint;
   window_budget: bigint;
@@ -49,6 +54,7 @@ export interface LiveSessionPolicy {
   enforceRecipientAllowlist: boolean;
   allowedRecipients: string[];
   allowedTargets: Array<{ contract: string; fn_name: string }>;
+  tokenCaps: LiveTokenCap[];
   primaryCap: LiveTokenCap | null;
 }
 
@@ -78,10 +84,13 @@ export interface LiveDashboardData {
   rpcHealthy: boolean;
   latestLedger: number;
   treasuryBalanceStroops: bigint;
+  usdcSacId: string | null;
+  usdcBalanceStroops: bigint | null;
   merchantCalls: number;
   merchantRevenueStroops: bigint;
   ownerHex: string;
   hasPasskeyOwner: boolean;
+  ownerPasskeyHex: string | null;
   guardian: string;
   frozen: boolean;
   minTimelockDelay: number;
@@ -93,12 +102,25 @@ export interface LiveDashboardData {
 }
 
 function bytesToHex(val: unknown): string {
+  if (val === null || val === undefined) {
+    return '';
+  }
   if (val instanceof Uint8Array) {
     return Array.from(val)
       .map((b: number) => b.toString(16).padStart(2, '0'))
       .join('');
   }
-  return String(val ?? '');
+  if (Array.isArray(val)) {
+    if (val.length === 1 && val[0] instanceof Uint8Array) {
+      return bytesToHex(val[0]);
+    }
+    if (val.every((x) => typeof x === 'number')) {
+      return val
+        .map((b: number) => (b & 0xff).toString(16).padStart(2, '0'))
+        .join('');
+    }
+  }
+  return String(val);
 }
 
 async function simulateReadOnly(
@@ -129,36 +151,62 @@ async function simulateReadOnly(
 export async function fetchLiveOrbitState(
   orbitAccountId = DEFAULT_ORBIT_ACCOUNT_ID,
   x402MerchantId = DEFAULT_X402_MERCHANT_ID,
-  sacTokenId = DEFAULT_SAC_TOKEN_ID
+  sacTokenId = DEFAULT_SAC_TOKEN_ID,
+  usdcSacTokenId = DEFAULT_USDC_SAC_TOKEN_ID
 ): Promise<LiveDashboardData> {
   const server = new rpc.Server(DEFAULT_RPC_URL);
-  const [health, latest, rawSnap, rawBal, rawMerchant] = await Promise.all([
-    server.getHealth(),
-    server.getLatestLedger(),
-    simulateReadOnly(server, orbitAccountId, 'get_snapshot'),
-    simulateReadOnly(server, sacTokenId, 'balance', [
-      Address.fromString(orbitAccountId).toScVal(),
-    ]),
-    simulateReadOnly(server, x402MerchantId, 'get_stats'),
-  ]);
+  const normalizedUsdcId = (usdcSacTokenId || '').trim();
+  const ownerAddrScVal = Address.fromString(orbitAccountId).toScVal();
+
+  const usdcBalancePromise = normalizedUsdcId
+    ? simulateReadOnly(server, normalizedUsdcId, 'balance', [ownerAddrScVal]).catch(
+        (err) => {
+          console.warn('Optional USDC SAC balance query failed:', err);
+          return null;
+        }
+      )
+    : Promise.resolve(null);
+
+  const [health, latest, rawSnap, rawBal, rawUsdcBal, rawMerchant] =
+    await Promise.all([
+      server.getHealth(),
+      server.getLatestLedger(),
+      simulateReadOnly(server, orbitAccountId, 'get_snapshot'),
+      simulateReadOnly(server, sacTokenId, 'balance', [ownerAddrScVal]),
+      usdcBalancePromise,
+      simulateReadOnly(server, x402MerchantId, 'get_stats'),
+    ]);
+
+  const tokenSortRank = (tokenAddr: string): number => {
+    if (tokenAddr === sacTokenId) return 0;
+    if (normalizedUsdcId && tokenAddr === normalizedUsdcId) return 1;
+    return 2;
+  };
 
   const sessions: LiveSessionPolicy[] = (rawSnap.sessions || []).map((s: any) => {
     const capsObj = s.token_caps || {};
-    const firstCapRaw =
+    const rawCapEntries: Array<[string, any]> =
       capsObj instanceof Map
-        ? Array.from(capsObj.values())[0]
-        : Object.values(capsObj)[0];
+        ? Array.from(capsObj.entries()).map(([k, v]) => [String(k), v])
+        : Object.entries(capsObj);
 
-    const primaryCap: LiveTokenCap | null = firstCapRaw
-      ? {
-          max_per_tx: BigInt((firstCapRaw as any).max_per_tx ?? 0),
-          timelock_threshold: BigInt((firstCapRaw as any).timelock_threshold ?? 0),
-          window_budget: BigInt((firstCapRaw as any).window_budget ?? 0),
-          spent_in_window: BigInt((firstCapRaw as any).spent_in_window ?? 0),
-          total_spent: BigInt((firstCapRaw as any).total_spent ?? 0),
-          token_window_start: Number((firstCapRaw as any).token_window_start ?? 0),
-        }
-      : null;
+    const tokenCaps: LiveTokenCap[] = rawCapEntries
+      .map(([tokenAddr, capRaw]) => ({
+        token: String(tokenAddr),
+        max_per_tx: BigInt(capRaw?.max_per_tx ?? 0),
+        timelock_threshold: BigInt(capRaw?.timelock_threshold ?? 0),
+        window_budget: BigInt(capRaw?.window_budget ?? 0),
+        spent_in_window: BigInt(capRaw?.spent_in_window ?? 0),
+        total_spent: BigInt(capRaw?.total_spent ?? 0),
+        token_window_start: Number(capRaw?.token_window_start ?? 0),
+      }))
+      .sort((a, b) => {
+        const diff = tokenSortRank(a.token) - tokenSortRank(b.token);
+        return diff !== 0 ? diff : a.token.localeCompare(b.token);
+      });
+
+    const primaryCap: LiveTokenCap | null =
+      tokenCaps.find((c) => c.token === sacTokenId) ?? tokenCaps[0] ?? null;
 
     return {
       sessionIdHex: bytesToHex(s.session_id),
@@ -175,6 +223,7 @@ export async function fetchLiveOrbitState(
         contract: String(t.contract),
         fn_name: String(t.fn_name),
       })),
+      tokenCaps,
       primaryCap,
     };
   });
@@ -212,14 +261,20 @@ export async function fetchLiveOrbitState(
     }))
     .reverse();
 
+  const ownerPasskeyHex = bytesToHex(rawSnap.config.owner_passkey) || null;
+
   return {
     rpcHealthy: health.status === 'healthy',
     latestLedger: latest.sequence,
     treasuryBalanceStroops: BigInt(rawBal ?? 0),
+    usdcSacId: normalizedUsdcId || null,
+    usdcBalanceStroops:
+      rawUsdcBal !== null && rawUsdcBal !== undefined ? BigInt(rawUsdcBal) : null,
     merchantCalls: Number(rawMerchant?.total_calls ?? 0),
     merchantRevenueStroops: BigInt(rawMerchant?.total_revenue ?? 0),
     ownerHex: bytesToHex(rawSnap.config.owner_ed25519),
-    hasPasskeyOwner: Boolean(rawSnap.config.owner_passkey),
+    hasPasskeyOwner: Boolean(ownerPasskeyHex),
+    ownerPasskeyHex,
     guardian: String(rawSnap.config.guardian),
     frozen: Boolean(rawSnap.config.frozen),
     minTimelockDelay: Number(rawSnap.config.min_timelock_delay_ledgers),

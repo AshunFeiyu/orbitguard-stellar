@@ -1,7 +1,8 @@
 use soroban_sdk::{symbol_short, token, Address, BytesN, Env, Symbol, Vec};
 
 use crate::{
-    audit::record_audit, AccountConfig, OrbitError, ProposalStatus, StorageKey, TimelockProposal,
+    audit::record_audit, extend_instance_ttl, extend_persistent_ttl, AccountConfig, OrbitError,
+    ProposalStatus, StorageKey, TimelockProposal,
 };
 
 pub const MAX_TRACKED_TIMELOCKS: u32 = 32;
@@ -52,9 +53,9 @@ pub fn enqueue_proposal(
 
     cfg.total_queued_timelocks = id;
     env.storage().instance().set(&StorageKey::Config, cfg);
-    env.storage()
-        .persistent()
-        .set(&StorageKey::Timelock(id), &proposal);
+    let tl_key = StorageKey::Timelock(id);
+    env.storage().persistent().set(&tl_key, &proposal);
+    extend_persistent_ttl(env, &tl_key);
 
     record_audit(
         env,
@@ -101,9 +102,10 @@ pub fn execute_proposal(
 
     // Mark executed prior to external token transfer (Checks-Effects-Interactions).
     proposal.status = ProposalStatus::Executed;
-    env.storage()
-        .persistent()
-        .set(&StorageKey::Timelock(proposal_id), &proposal);
+    let tl_key = StorageKey::Timelock(proposal_id);
+    env.storage().persistent().set(&tl_key, &proposal);
+    extend_persistent_ttl(env, &tl_key);
+    extend_instance_ttl(env);
 
     let self_addr = env.current_contract_address();
     let token_client = token::Client::new(env, &proposal.token);
@@ -138,9 +140,10 @@ pub fn cancel_proposal(
     }
 
     proposal.status = ProposalStatus::Cancelled;
-    env.storage()
-        .persistent()
-        .set(&StorageKey::Timelock(proposal_id), &proposal);
+    let tl_key = StorageKey::Timelock(proposal_id);
+    env.storage().persistent().set(&tl_key, &proposal);
+    extend_persistent_ttl(env, &tl_key);
+    extend_instance_ttl(env);
 
     record_audit(
         env,
@@ -174,4 +177,24 @@ pub fn list_recent_proposals(env: &Env, total: u64) -> Vec<TimelockProposal> {
         id += 1;
     }
     out
+}
+
+/// Extends persistent TTL for up to `MAX_TRACKED_TIMELOCKS` most recent existing proposals.
+pub fn bump_recent_proposals_ttl(env: &Env, total: u64) -> u32 {
+    if total == 0 {
+        return 0;
+    }
+    let cap = MAX_TRACKED_TIMELOCKS as u64;
+    let start = if total > cap { total - cap + 1 } else { 1 };
+    let mut extended: u32 = 0;
+    let mut id = start;
+    while id <= total {
+        let key = StorageKey::Timelock(id);
+        if env.storage().persistent().has(&key) {
+            extend_persistent_ttl(env, &key);
+            extended = extended.saturating_add(1);
+        }
+        id += 1;
+    }
+    extended
 }

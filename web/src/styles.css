@@ -207,6 +207,10 @@ body {
   border-bottom: 1px solid var(--border-line);
 }
 
+.metric-strip:last-child {
+  border-bottom: 0;
+}
+
 .metric-cell {
   padding: 1.15rem 1.25rem;
   border-right: 1px solid var(--border-line);
@@ -226,6 +230,14 @@ body {
   font-size: var(--text-heading);
   font-weight: 700;
   letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+}
+
+.metric-subvalue {
+  margin-top: 0.2rem;
+  font-size: var(--text-body);
+  font-weight: 600;
+  color: var(--ink-primary);
   font-variant-numeric: tabular-nums;
 }
 
@@ -315,13 +327,99 @@ body {
   flex-shrink: 0;
 }
 
+.kv-inline-group {
+  display: inline-flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 0.45rem;
+  text-align: right;
+}
+
+.session-alert {
+  padding: 0.65rem 0.85rem;
+  border-radius: 6px;
+  font-size: var(--text-sm);
+  margin-bottom: 0.85rem;
+}
+
+.token-caps-list {
+  margin: 0.85rem 0;
+  border-top: 1px solid var(--bg-subtle);
+  border-bottom: 1px solid var(--bg-subtle);
+}
+
+.token-cap-item {
+  padding: 0.75rem 0;
+  border-bottom: 1px solid var(--bg-subtle);
+}
+
+.token-cap-item:last-child {
+  border-bottom: 0;
+}
+
+.token-cap-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+  font-size: var(--text-body);
+}
+
+.token-cap-title {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.45rem;
+  font-weight: 600;
+}
+
+.token-cap-addr {
+  color: var(--ink-muted);
+  font-weight: 400;
+}
+
+.token-cap-meta {
+  font-size: var(--text-sm);
+  color: var(--ink-muted);
+}
+
+.state-summary-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 1rem;
+  margin-bottom: 0.75rem;
+  font-size: var(--text-sm);
+  color: var(--ink-muted);
+}
+
+.section-lead {
+  margin: 0 0 1rem;
+  font-size: var(--text-body);
+  color: var(--ink-muted);
+  max-width: 72ch;
+}
+
+.cli-stack {
+  display: grid;
+  gap: 0.95rem;
+}
+
+.cli-label {
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--ink-primary);
+  margin-bottom: 0.4rem;
+}
+
 .progress-track {
   width: 100%;
   height: 8px;
   background-color: var(--bg-subtle);
   border-radius: 4px;
   overflow: hidden;
-  margin: 0.5rem 0 0.75rem;
+  margin: 0.5rem 0 0.55rem;
 }
 
 .progress-fill {
@@ -357,6 +455,26 @@ body {
 
 .data-table tr:last-child td {
   border-bottom: 0;
+}
+
+.data-table td.wrap-cell {
+  white-space: normal;
+  vertical-align: top;
+  line-height: 1.5;
+}
+
+.data-table td.threat-name {
+  white-space: normal;
+  vertical-align: top;
+  font-weight: 600;
+  min-width: 210px;
+}
+
+.data-table td.threat-detail {
+  white-space: normal;
+  vertical-align: top;
+  color: var(--ink-muted);
+  line-height: 1.5;
 }
 
 /* Attack Lab layout */
