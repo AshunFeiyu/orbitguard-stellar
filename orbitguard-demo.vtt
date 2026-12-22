@@ -1,0 +1,121 @@
+WEBVTT
+
+1
+00:00:00.580 --> 00:00:02.758
+Give an AI agent a private key,
+
+2
+00:00:02.920 --> 00:00:05.331
+and one bad prompt can drain your treasury.
+
+3
+00:00:05.984 --> 00:00:09.172
+OrbitGuard stops that inside Stellar's protocol layer,
+
+4
+00:00:09.654 --> 00:00:12.716
+using Soroban's native Custom Account firewall.
+
+5
+00:00:14.379 --> 00:00:17.091
+Every transaction passes through OrbitGuard's
+
+6
+00:00:17.092 --> 00:00:20.513
+native check auth verifier before execution.
+
+7
+00:00:21.188 --> 00:00:23.951
+Hot session keys get strict per-asset caps,
+
+8
+00:00:24.353 --> 00:00:27.629
+rolling velocity windows, and recipient allowlists.
+
+9
+00:00:28.320 --> 00:00:35.379
+Cold owners hold Ed25519 and live WebAuthn P-256 passkeys,
+
+10
+00:00:35.701 --> 00:00:39.268
+while a tighten-only guardian can freeze risk in one ledger.
+
+11
+00:00:40.840 --> 00:00:43.657
+Here is the live Obsidian Telemetry console,
+
+12
+00:00:43.846 --> 00:00:46.216
+connected directly to Stellar Testnet.
+
+13
+00:00:46.836 --> 00:00:50.982
+Routine x402 payments settle in five point eight seconds,
+
+14
+00:00:51.291 --> 00:00:56.056
+while XLM and wrapped USDC stay isolated under separate caps.
+
+15
+00:00:57.528 --> 00:01:00.783
+When a compromised agent invokes SAC approve
+
+16
+00:01:00.959 --> 00:01:04.314
+or hides an extra drain inside a merchant call,
+
+17
+00:01:04.998 --> 00:01:08.560
+OrbitGuard inspects the full Soroban authorization tree
+
+18
+00:01:08.841 --> 00:01:12.077
+and rejects the transaction before funds can move.
+
+19
+00:01:13.527 --> 00:01:17.008
+In a seven-transaction runaway burst across two assets,
+
+20
+00:01:17.503 --> 00:01:21.642
+OrbitGuard halts the sixth and seventh calls automatically.
+
+21
+00:01:22.331 --> 00:01:25.134
+High-value payouts enter a three-state timelock,
+
+22
+00:01:25.416 --> 00:01:29.595
+and a hardware WebAuthn passkey unfreezes the vault on-chain.
+
+23
+00:01:31.062 --> 00:01:33.426
+Sixteen live Testnet transactions,
+
+24
+00:01:33.828 --> 00:01:36.638
+including two hardware passkey signatures,
+
+25
+00:01:37.330 --> 00:01:41.224
+and eight blocked exploits are verifiable on Stellar Expert,
+
+26
+00:01:41.559 --> 00:01:44.196
+with zero unauthorized funds lost.
+
+27
+00:01:45.667 --> 00:01:49.281
+Twenty-one Rust tests verify every firewall rule,
+
+28
+00:01:49.590 --> 00:01:53.782
+and judges can audit live state with one zero-secret command.
+
+29
+00:01:54.455 --> 00:01:59.067
+OrbitGuard: zero-trust treasury guardrails for autonomous agents,
+
+30
+00:01:59.375 --> 00:02:01.520
+live on Stellar Soroban today.

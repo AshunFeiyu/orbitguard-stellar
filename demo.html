@@ -1,0 +1,267 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#05070B" />
+    <title>OrbitGuard | 90-Second Technical Walkthrough</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Space+Grotesk:wght@500;600;700&display=swap"
+      rel="stylesheet"
+    />
+    <style>
+      :root {
+        --bg-void: #05070b;
+        --bg-surface: #0b1018;
+        --bg-elevated: #101723;
+        --border-hairline: rgba(148, 179, 214, 0.14);
+        --border-specular: rgba(210, 232, 255, 0.28);
+        --text-primary: #f4f8fc;
+        --text-secondary: #94a6bc;
+        --text-muted: #5e7087;
+        --accent: #00e5ff;
+        --accent-soft: rgba(0, 229, 255, 0.12);
+        --accent-border: rgba(0, 229, 255, 0.36);
+        --ease-expo: cubic-bezier(0.16, 1, 0.3, 1);
+      }
+
+      *,
+      *::before,
+      *::after {
+        box-sizing: border-box;
+      }
+
+      body {
+        margin: 0;
+        min-height: 100vh;
+        background-color: var(--bg-void);
+        background-image:
+          radial-gradient(58% 36% at 50% 0%, rgba(0, 229, 255, 0.07), transparent 72%),
+          radial-gradient(rgba(148, 179, 214, 0.065) 1px, transparent 1px);
+        background-size: 100% 100%, 24px 24px;
+        color: var(--text-primary);
+        font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+        -webkit-font-smoothing: antialiased;
+      }
+
+      .hud {
+        height: 56px;
+        background: rgba(11, 16, 24, 0.78);
+        backdrop-filter: blur(14px);
+        -webkit-backdrop-filter: blur(14px);
+        border-bottom: 1px solid var(--border-hairline);
+      }
+
+      .hud-inner {
+        max-width: 1120px;
+        height: 100%;
+        margin: 0 auto;
+        padding: 0 1.5rem;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 1rem;
+      }
+
+      .brand {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.65rem;
+        text-decoration: none;
+        color: var(--text-primary);
+      }
+
+      .brand-name {
+        font-family: 'Space Grotesk', 'Inter', sans-serif;
+        font-size: 1.1rem;
+        font-weight: 700;
+        letter-spacing: -0.03em;
+      }
+
+      .brand-tag {
+        font-family: 'JetBrains Mono', monospace;
+        font-size: 0.75rem;
+        color: var(--text-secondary);
+        padding-left: 0.65rem;
+        border-left: 1px solid var(--border-hairline);
+      }
+
+      .cta {
+        display: inline-flex;
+        align-items: center;
+        height: 34px;
+        padding: 0 0.9rem;
+        border-radius: 8px;
+        border: 1px solid var(--accent-border);
+        background: var(--accent-soft);
+        color: var(--accent);
+        text-decoration: none;
+        font-family: 'Space Grotesk', 'Inter', sans-serif;
+        font-weight: 600;
+        font-size: 0.8125rem;
+        transition:
+          background-color 160ms var(--ease-expo),
+          border-color 160ms var(--ease-expo),
+          color 160ms var(--ease-expo);
+      }
+
+      .cta:hover {
+        background: var(--accent);
+        border-color: var(--accent);
+        color: #05070b;
+      }
+
+      .shell {
+        max-width: 1120px;
+        margin: 0 auto;
+        padding: 2rem 1.5rem 3.5rem;
+      }
+
+      h1 {
+        margin: 0 0 0.45rem;
+        font-family: 'Space Grotesk', 'Inter', sans-serif;
+        font-size: clamp(1.5rem, 2.4vw, 2rem);
+        font-weight: 700;
+        letter-spacing: -0.03em;
+        line-height: 1.15;
+      }
+
+      .lead {
+        margin: 0 0 1.4rem;
+        color: var(--text-secondary);
+        font-size: 0.9375rem;
+        max-width: 66ch;
+      }
+
+      .theater {
+        background: linear-gradient(180deg, rgba(16, 23, 35, 0.92), rgba(11, 16, 24, 0.96));
+        border: 1px solid var(--border-hairline);
+        border-top-color: var(--border-specular);
+        border-radius: 12px;
+        padding: 0.75rem;
+      }
+
+      video {
+        width: 100%;
+        border-radius: 8px;
+        border: 1px solid var(--border-hairline);
+        background: #05070b;
+        display: block;
+      }
+
+      .meta-bar {
+        margin-top: 1rem;
+        padding-top: 0.9rem;
+        border-top: 1px solid var(--border-hairline);
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 0.75rem 1.25rem;
+        font-size: 0.8125rem;
+        color: var(--text-secondary);
+      }
+
+      .meta-bar a {
+        color: var(--accent);
+        text-decoration: none;
+      }
+
+      .meta-bar a:hover {
+        text-decoration: underline;
+      }
+
+      code {
+        font-family: 'JetBrains Mono', monospace;
+        font-size: 0.78rem;
+        color: var(--text-primary);
+      }
+
+      @media (prefers-reduced-motion: reduce) {
+        *,
+        *::before,
+        *::after {
+          transition-duration: 0.01ms !important;
+          animation-duration: 0.01ms !important;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <header class="hud">
+      <div class="hud-inner">
+        <a class="brand" href="./index.html">
+          <svg width="24" height="24" viewBox="0 0 28 28" fill="none" aria-hidden="true">
+            <polygon
+              points="14,2 25,8.2 25,19.8 14,26 3,19.8 3,8.2"
+              fill="#0B1018"
+              stroke="#00E5FF"
+              stroke-width="1.6"
+            />
+            <polygon
+              points="14,6.5 21,10.5 21,17.5 14,21.5 7,17.5 7,10.5"
+              fill="none"
+              stroke="rgba(210,232,255,0.45)"
+              stroke-width="1"
+            />
+            <circle cx="14" cy="14" r="2.6" fill="#00E5FF" />
+          </svg>
+          <span class="brand-name">OrbitGuard</span>
+          <span class="brand-tag">Testnet Walkthrough</span>
+        </a>
+        <a class="cta" href="./index.html">Open Command Console</a>
+      </div>
+    </header>
+
+    <main class="shell">
+      <h1>90-second Soroban __check_auth walkthrough</h1>
+      <p class="lead">
+        End-to-end demonstration of Stellar Testnet SAC custody, multi-hop x402 settlement, Guardian
+        freeze recovery, and zero-loss exploit rejection.
+      </p>
+
+      <div class="theater">
+        <video
+          controls
+          preload="metadata"
+          playsinline
+          poster="./orbitguard-poster.png?v=5"
+        >
+          <source src="./orbitguard-demo.mp4?v=5" type="video/mp4" />
+          <track
+            kind="subtitles"
+            srclang="en"
+            label="English"
+            src="./orbitguard-demo.vtt?v=5"
+          />
+          Your browser does not support embedded MP4 playback.
+        </video>
+
+        <div class="meta-bar">
+          <div>
+            Repository:
+            <a
+              href="https://github.com/AshunFeiyu/orbitguard-stellar"
+              target="_blank"
+              rel="noreferrer"
+            >
+              github.com/AshunFeiyu/orbitguard-stellar
+            </a>
+          </div>
+          <div>
+            OrbitAccount:
+            <a
+              href="https://stellar.expert/explorer/testnet/contract/CAW4QMT26HFH7NX5MV5ZN26FLBTEKRQWAP6DBAKRWXDUP3QTSJWN54TS"
+              target="_blank"
+              rel="noreferrer"
+            >
+              <code>CAW4QMT26HFH7NX5MV5ZN26FLBTEKRQWAP6DBAKRWXDUP3QTSJWN54TS</code>
+            </a>
+          </div>
+        </div>
+      </div>
+    </main>
+  </body>
+</html>

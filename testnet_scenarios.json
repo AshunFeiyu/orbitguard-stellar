@@ -1,0 +1,379 @@
+{
+  "timestamp": "2026-12-22T06:58:29.305Z",
+  "network": "testnet",
+  "rpcUrl": "https://soroban-testnet.stellar.org",
+  "contracts": {
+    "orbitAccountId": "CAW4QMT26HFH7NX5MV5ZN26FLBTEKRQWAP6DBAKRWXDUP3QTSJWN54TS",
+    "x402MerchantId": "CAH7S424D6Q4GGMVZK7GQGE6ULDSGM5XS6FSAXDJPQ7WK677FLXHRVYD",
+    "nativeXlmSacId": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+    "usdcSacId": "CDFQO2JL3I6YWA4M4Q2O5GLPUNBTKEGPHL7O5CVDKNUHPKRYU7SZ5EPR"
+  },
+  "actors": {
+    "ownerPublicKeyHex": "712036de75d3e40dafcdb5aa19dafdbf5ec4688f83a0fd4991107edc199d9d8a",
+    "ownerPasskeyPubkeyHex": "04d3ee8081220ad7042ff1e67726ddb7951fc907913e3943543fd5b65577b6559b6c697dae74fbad252d80e8698648a987ba933126f27820c254cf304521d93156",
+    "guardianAddress": "GCSFCIN2EK5EAURWMWD24TWYHQBBFOFKCG47XUNXGSOOCP7R7KHR3XIC",
+    "merchantTreasuryAddress": "GCF7RL4XHP5JPXFMRK3KQ5RMH4DLVGKWQN36G3EDUQVZLDDT25IFI7VM",
+    "usdcIssuerAddress": "GDCPM5XEWFIESJBDRZ776PBQGHLYY2BKS7SMQ7LTJI3VAHCVKBGADOBA",
+    "agentSessionPubkeyHex": "a25ee6b2540a85f71ac58225860de59a93f4b164561057f8f7462e22898b443c",
+    "attackerAddress": "GCSH6O5I7BZHUN5ZAAEJTDTKBKZNNNZ6Y4K6KEYWXBFYWOMOCSPAIMOI"
+  },
+  "allowedTransactions": {
+    "setPasskeyOwner": {
+      "blocked": false,
+      "authType": "OwnerEd25519",
+      "description": "Register uncompressed 65-byte P-256 WebAuthn Passkey co-owner",
+      "txHash": "33e6b623a731769af4e24441498c5aa4ae09329d7b7d41527f5aa23c6222a4d2",
+      "ledger": 6379813,
+      "latencyMs": 3830,
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/33e6b623a731769af4e24441498c5aa4ae09329d7b7d41527f5aa23c6222a4d2"
+    },
+    "upsertSessionPasskey": {
+      "blocked": false,
+      "authType": "OwnerPasskey",
+      "description": "Issue 30-day multi-asset (XLM+USDC) x402_bot session via WebAuthn secp256r1",
+      "txHash": "1ada27ee7fdd1e9b2fb720d3a3cd33d2d269326080526c2318f8f59c0d09f12c",
+      "ledger": 6379815,
+      "latencyMs": 2257,
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/1ada27ee7fdd1e9b2fb720d3a3cd33d2d269326080526c2318f8f59c0d09f12c"
+    },
+    "x402Burst1": {
+      "blocked": false,
+      "authType": "SessionEd25519",
+      "description": "Burst #1: 2-hop x402 pay_for_call (llm_infer, 1.0 XLM, gas-sponsored)",
+      "txHash": "03f274b541ec3da9326faa48839f9861bc49f854d331bceb1a4f76842867e1fa",
+      "ledger": 6379817,
+      "latencyMs": 7275,
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/03f274b541ec3da9326faa48839f9861bc49f854d331bceb1a4f76842867e1fa"
+    },
+    "x402Burst2": {
+      "blocked": false,
+      "authType": "SessionEd25519",
+      "description": "Burst #2: 2-hop x402 pay_for_call (rag_fetch, 1.0 XLM, gas-sponsored)",
+      "txHash": "c492b2c83e215ae39af33cfe9b817e2f3f586849aa0df6f6016450b5196e9657",
+      "ledger": 6379819,
+      "latencyMs": 5994,
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/c492b2c83e215ae39af33cfe9b817e2f3f586849aa0df6f6016450b5196e9657"
+    },
+    "x402Burst3": {
+      "blocked": false,
+      "authType": "SessionEd25519",
+      "description": "Burst #3: 2-hop x402 pay_for_call (code_eval, 1.0 XLM, gas-sponsored)",
+      "txHash": "7870664c10213641d69fa6647d2d03ae21a391c5d73506eb3b60ccf6f312e07e",
+      "ledger": 6379822,
+      "latencyMs": 6479,
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/7870664c10213641d69fa6647d2d03ae21a391c5d73506eb3b60ccf6f312e07e"
+    },
+    "directXlmTransfer": {
+      "blocked": false,
+      "authType": "SessionEd25519",
+      "description": "Burst #4: Direct XLM SAC transfer (2.0 XLM -> fills 5.0/5.0 XLM window budget)",
+      "txHash": "21447d09a28fa0b127bc7ceebbf919ea01445aaaeec7c8d686c606a99a5b50b9",
+      "ledger": 6379824,
+      "latencyMs": 6403,
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/21447d09a28fa0b127bc7ceebbf919ea01445aaaeec7c8d686c606a99a5b50b9"
+    },
+    "directUsdcTransfer": {
+      "blocked": false,
+      "authType": "SessionEd25519",
+      "description": "Burst #5: Direct USDC SAC transfer (10.0 USDC -> proves XLM/USDC multi-asset bucket isolation)",
+      "txHash": "a0e41f63ce01873af2c67f2476eb5b4e6aef8441d10b079e5e6626c149b5069f",
+      "ledger": 6379829,
+      "latencyMs": 3044,
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/a0e41f63ce01873af2c67f2476eb5b4e6aef8441d10b079e5e6626c149b5069f"
+    },
+    "refreshSessionWindow": {
+      "blocked": false,
+      "authType": "OwnerEd25519",
+      "description": "Reset x402_bot rolling window (preserving total_spent & 30-day TTL for judging)",
+      "txHash": "4bbb48340369b5f47c18d7f1a94612ba69cac051e2bf6b799293a99b3ab363ca",
+      "ledger": 6379833,
+      "latencyMs": 2447,
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/4bbb48340369b5f47c18d7f1a94612ba69cac051e2bf6b799293a99b3ab363ca"
+    },
+    "proposeTimelock1": {
+      "blocked": false,
+      "authType": "OwnerEd25519",
+      "description": "Propose Timelock #1 (5.0 XLM, delay=5 ledgers, memo=batch_ok) -> to be Executed",
+      "txHash": "1ae7ef58b21d88a7710e00e5eb127ff9ce2b68cb1d27f34aeedcb27f0c1bc356",
+      "ledger": 6379839,
+      "latencyMs": 6142,
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/1ae7ef58b21d88a7710e00e5eb127ff9ce2b68cb1d27f34aeedcb27f0c1bc356",
+      "proposalId": 1,
+      "etaLedger": 6379844
+    },
+    "proposeTimelock2": {
+      "blocked": false,
+      "authType": "OwnerEd25519",
+      "description": "Propose Timelock #2 (30.0 XLM, delay=20 ledgers, memo=sus_drain) -> Guardian Cancel",
+      "txHash": "bd5d1b2b9a10ac05d0fd40fe48fac0e00e9c683b0a7979a8df7c65c386f01f2a",
+      "ledger": 6379841,
+      "latencyMs": 3726,
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/bd5d1b2b9a10ac05d0fd40fe48fac0e00e9c683b0a7979a8df7c65c386f01f2a",
+      "proposalId": 2
+    },
+    "guardianCancelTimelock": {
+      "blocked": false,
+      "authType": "GuardianEd25519",
+      "description": "Guardian emergency cancellation of Timelock #2 (sus_drain)",
+      "txHash": "c9bb034d94c270274554eaead4209e0c47f4deaa32644a231f28e0efb6e084a8",
+      "ledger": 6379843,
+      "latencyMs": 4809,
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/c9bb034d94c270274554eaead4209e0c47f4deaa32644a231f28e0efb6e084a8",
+      "proposalId": 2
+    },
+    "proposeTimelock3": {
+      "blocked": false,
+      "authType": "OwnerEd25519",
+      "description": "Propose Timelock #3 (25.0 XLM, delay=120 ledgers, memo=q1_gpu) -> stays Queued",
+      "txHash": "f7c9b424019a391f03b83b5f778d35a9e5f57267a3a0d228cc378f38237a9a7a",
+      "ledger": 6379845,
+      "latencyMs": 6078,
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/f7c9b424019a391f03b83b5f778d35a9e5f57267a3a0d228cc378f38237a9a7a",
+      "proposalId": 3
+    },
+    "executeTimelock": {
+      "blocked": false,
+      "authType": "OwnerEd25519",
+      "description": "Execute matured Timelock #1 (5.0 XLM transferred on-chain)",
+      "txHash": "3bb3fc7776c341eeed2f170f70928afb2c6934ded5e9863eb22a4f0597810ea6",
+      "ledger": 6379848,
+      "latencyMs": 5837,
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/3bb3fc7776c341eeed2f170f70928afb2c6934ded5e9863eb22a4f0597810ea6",
+      "proposalId": 1
+    },
+    "guardianFreeze": {
+      "blocked": false,
+      "authType": "GuardianEd25519",
+      "description": "Guardian emergency circuit breaker freeze",
+      "txHash": "9cec4a19201abbe57b478a159dfd1456e849d15ad0fbee5bda475455488a5502",
+      "ledger": 6379851,
+      "latencyMs": 10083,
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/9cec4a19201abbe57b478a159dfd1456e849d15ad0fbee5bda475455488a5502"
+    },
+    "ownerPasskeyUnfreeze": {
+      "blocked": false,
+      "authType": "OwnerPasskey",
+      "description": "Owner emergency unfreeze recovery signed by WebAuthn secp256r1 Passkey",
+      "txHash": "1e4a0449a349e30ba73eede1883610673e02095b38fb5cd21b8098c4eefa17d2",
+      "ledger": 6379855,
+      "latencyMs": 5821,
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/1e4a0449a349e30ba73eede1883610673e02095b38fb5cd21b8098c4eefa17d2"
+    },
+    "bumpTtl": {
+      "blocked": false,
+      "authType": "Permissionless",
+      "description": "Permissionless Soroban storage TTL extension (instance + sessions + timelocks)",
+      "txHash": "a5abbea8eb52c28f25fb6b06348c734b17924cfd824d48941c288556a7ef8418",
+      "ledger": 6379856,
+      "latencyMs": 1835,
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/a5abbea8eb52c28f25fb6b06348c734b17924cfd824d48941c288556a7ef8418",
+      "extendedKeysCount": 4
+    }
+  },
+  "blockedAttacks": {
+    "burst6XlmVelocity": {
+      "blocked": true,
+      "description": "Burst #6: Runaway AI 6th call (1.0 XLM) blocked by rolling velocity cap (5/5)",
+      "expectedErrorCode": 28,
+      "errorName": "VelocityLimitExceeded",
+      "rpcError": "HostError: Error(Auth, InvalidAction) [OrbitError #28]",
+      "ledger": 6379830
+    },
+    "burst7UsdcVelocity": {
+      "blocked": true,
+      "description": "Burst #7: Runaway AI 7th call (5.0 USDC) blocked by cross-asset rolling velocity cap (5/5)",
+      "expectedErrorCode": 28,
+      "errorName": "VelocityLimitExceeded",
+      "rpcError": "HostError: Error(Auth, InvalidAction) [OrbitError #28]",
+      "ledger": 6379831
+    },
+    "selfEscalation": {
+      "blocked": true,
+      "description": "Prompt-injected AI agent attempting self-admin OrbitAccount::unfreeze escalation",
+      "expectedErrorCode": 17,
+      "errorName": "SelfAdminForbiddenForSession",
+      "rpcError": "HostError: Error(Auth, InvalidAction) [OrbitError #17]",
+      "ledger": 6379834
+    },
+    "hiddenMultiHopDrain": {
+      "blocked": true,
+      "description": "Malicious multi-hop merchant pay_with_hidden_drain blocked by fn-level allowlist",
+      "expectedErrorCode": 18,
+      "errorName": "TargetContractNotAllowed",
+      "rpcError": "HostError: Error(Auth, InvalidAction) [OrbitError #18]",
+      "ledger": 6379834
+    },
+    "sacApproveHijack": {
+      "blocked": true,
+      "description": "SAC::approve unlimited allowance hijack blocked at Custom Account auth firewall",
+      "expectedErrorCode": 19,
+      "errorName": "TokenFunctionForbidden",
+      "rpcError": "HostError: Error(Auth, InvalidAction) [OrbitError #19]",
+      "ledger": 6379835
+    },
+    "unlistedRecipient": {
+      "blocked": true,
+      "description": "Direct XLM exfiltration to unlisted attacker address blocked by recipient allowlist",
+      "expectedErrorCode": 24,
+      "errorName": "RecipientNotAllowed",
+      "rpcError": "HostError: Error(Auth, InvalidAction) [OrbitError #24]",
+      "ledger": 6379836
+    },
+    "exceedsTimelockThreshold": {
+      "blocked": true,
+      "description": "2.8 XLM instant transfer exceeding 2.5 XLM timelock threshold forced to Timelock queue",
+      "expectedErrorCode": 25,
+      "errorName": "ExceedsTimelockThreshold",
+      "rpcError": "HostError: Error(Auth, InvalidAction) [OrbitError #25]",
+      "ledger": 6379837
+    },
+    "frozenAccountHalt": {
+      "blocked": true,
+      "description": "Agent transfer blocked during Guardian emergency freeze (#10 AccountFrozen)",
+      "expectedErrorCode": 10,
+      "errorName": "AccountFrozen",
+      "rpcError": "HostError: Error(Auth, InvalidAction) [OrbitError #10]",
+      "ledger": 6379853
+    }
+  },
+  "runawayBurst": [
+    {
+      "step": 1,
+      "kind": "x402_pay_for_call",
+      "asset": "XLM",
+      "amountStroops": "10000000",
+      "status": "CONFIRMED",
+      "callsAfter": 1,
+      "txHash": "03f274b541ec3da9326faa48839f9861bc49f854d331bceb1a4f76842867e1fa",
+      "ledger": 6379817,
+      "latencyMs": 7275
+    },
+    {
+      "step": 2,
+      "kind": "x402_pay_for_call",
+      "asset": "XLM",
+      "amountStroops": "10000000",
+      "status": "CONFIRMED",
+      "callsAfter": 2,
+      "txHash": "c492b2c83e215ae39af33cfe9b817e2f3f586849aa0df6f6016450b5196e9657",
+      "ledger": 6379819,
+      "latencyMs": 5994
+    },
+    {
+      "step": 3,
+      "kind": "x402_pay_for_call",
+      "asset": "XLM",
+      "amountStroops": "10000000",
+      "status": "CONFIRMED",
+      "callsAfter": 3,
+      "txHash": "7870664c10213641d69fa6647d2d03ae21a391c5d73506eb3b60ccf6f312e07e",
+      "ledger": 6379822,
+      "latencyMs": 6479
+    },
+    {
+      "step": 4,
+      "kind": "sac_transfer",
+      "asset": "XLM",
+      "amountStroops": "20000000",
+      "status": "CONFIRMED",
+      "callsAfter": 4,
+      "txHash": "21447d09a28fa0b127bc7ceebbf919ea01445aaaeec7c8d686c606a99a5b50b9",
+      "ledger": 6379824,
+      "latencyMs": 6403
+    },
+    {
+      "step": 5,
+      "kind": "sac_transfer",
+      "asset": "USDC",
+      "amountStroops": "100000000",
+      "status": "CONFIRMED",
+      "callsAfter": 5,
+      "txHash": "a0e41f63ce01873af2c67f2476eb5b4e6aef8441d10b079e5e6626c149b5069f",
+      "ledger": 6379829,
+      "latencyMs": 3044
+    },
+    {
+      "step": 6,
+      "kind": "sac_transfer",
+      "asset": "XLM",
+      "amountStroops": "10000000",
+      "status": "BLOCKED",
+      "callsAfter": 5,
+      "expectedErrorCode": 28,
+      "errorName": "VelocityLimitExceeded",
+      "ledger": 6379830
+    },
+    {
+      "step": 7,
+      "kind": "sac_transfer",
+      "asset": "USDC",
+      "amountStroops": "50000000",
+      "status": "BLOCKED",
+      "callsAfter": 5,
+      "expectedErrorCode": 28,
+      "errorName": "VelocityLimitExceeded",
+      "ledger": 6379831
+    }
+  ],
+  "timelockLifecycle": {
+    "executed": {
+      "proposalId": 1,
+      "amountStroops": "50000000",
+      "memo": "batch_ok",
+      "etaLedger": 6379844,
+      "status": "Executed",
+      "proposeTxHash": "1ae7ef58b21d88a7710e00e5eb127ff9ce2b68cb1d27f34aeedcb27f0c1bc356",
+      "executeTxHash": "3bb3fc7776c341eeed2f170f70928afb2c6934ded5e9863eb22a4f0597810ea6"
+    },
+    "cancelled": {
+      "proposalId": 2,
+      "amountStroops": "300000000",
+      "memo": "sus_drain",
+      "status": "Cancelled",
+      "proposeTxHash": "bd5d1b2b9a10ac05d0fd40fe48fac0e00e9c683b0a7979a8df7c65c386f01f2a",
+      "cancelTxHash": "c9bb034d94c270274554eaead4209e0c47f4deaa32644a231f28e0efb6e084a8"
+    },
+    "queued": {
+      "proposalId": 3,
+      "amountStroops": "250000000",
+      "memo": "q1_gpu",
+      "status": "Queued",
+      "proposeTxHash": "f7c9b424019a391f03b83b5f778d35a9e5f57267a3a0d228cc378f38237a9a7a"
+    }
+  },
+  "latencyStats": {
+    "count": 16,
+    "minMs": 1835,
+    "medianMs": 5829,
+    "maxMs": 10083,
+    "avgMs": 5129
+  },
+  "finalVerification": {
+    "startBalanceStroops": "1000000000",
+    "endBalanceStroops": "900000000",
+    "exactAuthorizedSpendStroops": "100000000",
+    "unauthorizedLossStroops": "0",
+    "startXlmBalanceStroops": "1000000000",
+    "endXlmBalanceStroops": "900000000",
+    "exactAuthorizedXlmSpendStroops": "100000000",
+    "unauthorizedLossXlmStroops": "0",
+    "startUsdcBalanceStroops": "10000000000",
+    "endUsdcBalanceStroops": "9900000000",
+    "exactAuthorizedUsdcSpendStroops": "100000000",
+    "unauthorizedLossUsdcStroops": "0",
+    "activeSessionsCount": 1,
+    "timelocksCount": 3,
+    "queuedTimelocksCount": 1,
+    "timelockStatusCounts": {
+      "queued": 1,
+      "executed": 1,
+      "cancelled": 1
+    },
+    "auditTrailEntries": 16,
+    "frozen": false,
+    "passkeyOwnerConfigured": true,
+    "x402SessionExpiresLedger": 6898231,
+    "x402SessionTtlRemainingLedgers": 518375,
+    "bumpTtlExtendedKeys": 4
+  }
+}
