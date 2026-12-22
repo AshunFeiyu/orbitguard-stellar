@@ -6,7 +6,9 @@
   "description": "Live Stellar Testnet AI Agent x402 payment & adversarial firewall verification runner for OrbitGuard",
   "scripts": {
     "testnet:verify": "node src/run_agent_scenarios.mjs",
-    "testnet:audit": "node src/verify_onchain.mjs"
+    "testnet:audit": "node src/verify_onchain.mjs",
+    "x402:server": "node src/x402_server.mjs",
+    "x402:demo": "node src/x402_client_demo.mjs"
   },
   "dependencies": {
     "@stellar/stellar-sdk": "^13.0.0"

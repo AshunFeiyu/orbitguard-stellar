@@ -18,11 +18,15 @@ import {
   type TopologyEventState,
   type TopologyScenarioKey,
 } from './components/OrbitTopology';
+import { HeadToHeadBench } from './components/HeadToHeadBench';
+import { IntegrationComposer } from './components/IntegrationComposer';
 
 type TabKey = 'command' | 'attack_lab' | 'proofs' | 'demo';
 type DemoHookKey = 'x402' | 'approve' | 'burst' | 'freeze';
 
 const STELLAR_LEDGERS_PER_DAY = 17_280;
+const PUBLIC_CONSOLE_BASE_URL =
+  'https://ashunfeiyu.github.io/orbitguard-stellar/';
 
 interface ScenarioReport {
   timestamp?: string;
@@ -46,6 +50,8 @@ interface ScenarioReport {
       txHash: string;
       ledger: number;
       explorerUrl: string;
+      authType?: string;
+      description?: string;
       latencyMs?: number;
       finalityMs?: number;
       elapsedMs?: number;
@@ -176,15 +182,40 @@ const INITIAL_SIM_STATE: CommandSimState = {
   simTrace: [],
 };
 
+function parseInitialTxHash(): string | null {
+  if (typeof window === 'undefined') return null;
+  const raw = (
+    new URLSearchParams(window.location.search).get('tx') || ''
+  ).trim();
+  return raw.length > 0 ? raw : null;
+}
+
 function parseInitialTab(): TabKey {
   if (typeof window === 'undefined') return 'command';
-  const raw = (
-    new URLSearchParams(window.location.search).get('tab') || ''
-  ).toLowerCase();
+  const params = new URLSearchParams(window.location.search);
+  const raw = (params.get('tab') || '').toLowerCase();
   if (raw === 'attack_lab' || raw === 'attack-lab') return 'attack_lab';
   if (raw === 'proofs' || raw === 'transactions') return 'proofs';
   if (raw === 'demo' || raw === 'walkthrough') return 'demo';
+  if (!params.get('demo') && (params.get('tx') || '').trim()) return 'proofs';
   return 'command';
+}
+
+function formatAuthMode(authType?: string): string {
+  switch (authType) {
+    case 'OwnerPasskey':
+      return 'OwnerPasskey P-256';
+    case 'OwnerEd25519':
+      return 'OwnerEd25519';
+    case 'SessionEd25519':
+      return 'SessionEd25519';
+    case 'GuardianEd25519':
+      return 'GuardianEd25519';
+    case 'Permissionless':
+      return 'Permissionless';
+    default:
+      return authType || 'Soroban Auth';
+  }
 }
 
 function parseInitialDemoHook(): DemoHookKey | null {
@@ -322,6 +353,11 @@ export default function App() {
   // Optional Freighter browser wallet detection & clipboard feedback
   const [walletAddress, setWalletAddress] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [inspectedTxHash, setInspectedTxHash] = useState<string | null>(
+    parseInitialTxHash
+  );
+  const receiptSectionRef = useRef<HTMLElement | null>(null);
+  const txLedgerSectionRef = useRef<HTMLElement | null>(null);
 
   const effectiveUsdcSacId = useMemo(
     () =>
@@ -753,6 +789,47 @@ export default function App() {
       setCopiedKey(null);
     }
   };
+
+  const handleInspectReceipt = useCallback((txHash: string) => {
+    setInspectedTxHash(txHash);
+    if (typeof window !== 'undefined') {
+      const nextUrl = new URL(window.location.href);
+      nextUrl.searchParams.set('tab', 'proofs');
+      nextUrl.searchParams.set('tx', txHash);
+      window.history.replaceState(null, '', nextUrl.toString());
+    }
+    window.requestAnimationFrame(() => {
+      receiptSectionRef.current?.scrollIntoView({
+        behavior: 'smooth',
+        block: 'nearest',
+      });
+    });
+  }, []);
+
+  const handleDismissReceipt = useCallback(() => {
+    setInspectedTxHash(null);
+    if (typeof window !== 'undefined') {
+      const nextUrl = new URL(window.location.href);
+      nextUrl.searchParams.delete('tx');
+      window.history.replaceState(null, '', nextUrl.toString());
+    }
+  }, []);
+
+  const inspectedReceipt = useMemo(() => {
+    if (!inspectedTxHash) return null;
+    const normalized = inspectedTxHash.toLowerCase();
+    const entries = Object.entries(report?.allowedTransactions || {});
+    for (const [key, tx] of entries) {
+      if (tx.txHash.toLowerCase() === normalized) {
+        return { matched: true as const, key, tx };
+      }
+    }
+    return {
+      matched: false as const,
+      hash: inspectedTxHash,
+      loading: !report,
+    };
+  }, [inspectedTxHash, report]);
 
   const isSessionExpired = Boolean(
     liveData &&
@@ -1831,177 +1908,342 @@ export default function App() {
         )}
 
         {activeTab === 'attack_lab' && (
-          <section className="lab-grid">
-            <div
-              className="scenario-list"
-              role="radiogroup"
-              aria-label="Soroban authorization tree scenarios"
-            >
-              {ATTACK_SCENARIOS.map((sc) => {
-                const active = sc.id === selectedScenario.id;
-                return (
-                  <label
-                    key={sc.id}
-                    className="scenario-radio"
-                    data-active={active}
-                  >
-                    <div>
-                      <input
-                        type="radio"
-                        name="attack_scenario"
-                        checked={active}
-                        onChange={() => {
-                          setSelectedScenarioId(sc.id);
-                          setLivePreflight({ loading: false });
-                        }}
-                      />
-                      <span className="scenario-title">{sc.title}</span>
-                    </div>
-                    <p className="scenario-desc">{sc.summary}</p>
-                  </label>
-                );
-              })}
-            </div>
-
-            <div className="lab-inspector">
-              <h2>Authorization tree evaluation</h2>
-
-              <div className="slider-group">
-                <div className="slider-field">
-                  <label htmlFor="spend-range">
-                    <span>Prior window spend</span>
-                    <span className="mono tabular">
-                      {priorWindowSpendXlm.toFixed(1)} /{' '}
-                      {windowBudgetXlm.toFixed(1)} XLM
-                    </span>
-                  </label>
-                  <input
-                    id="spend-range"
-                    type="range"
-                    min={0}
-                    max={Math.max(5, Math.ceil(windowBudgetXlm))}
-                    step={0.5}
-                    value={priorWindowSpendXlm}
-                    onChange={(e) =>
-                      setPriorWindowSpendXlm(parseFloat(e.target.value))
-                    }
-                  />
-                </div>
-
-                <div className="slider-field">
-                  <label htmlFor="ledger-range">
-                    <span>Ledger offset</span>
-                    <span className="mono tabular">
-                      +{ledgerAdvanceOffset} ledgers
-                    </span>
-                  </label>
-                  <input
-                    id="ledger-range"
-                    type="range"
-                    min={0}
-                    max={8500}
-                    step={50}
-                    value={ledgerAdvanceOffset}
-                    onChange={(e) =>
-                      setLedgerAdvanceOffset(parseInt(e.target.value, 10))
-                    }
-                  />
-                </div>
-              </div>
-
-              <label className="freeze-checkbox">
-                <input
-                  type="checkbox"
-                  checked={simulatedFrozen}
-                  onChange={(e) => setSimulatedFrozen(e.target.checked)}
-                />
-                <span>Simulate active Guardian circuit-breaker freeze</span>
-              </label>
-
+          <>
+            <section className="lab-grid">
               <div
-                className={`verdict-banner ${
-                  localVerdict.allowed ? 'status-ok' : 'status-err'
-                }`}
+                className="scenario-list"
+                role="radiogroup"
+                aria-label="Soroban authorization tree scenarios"
               >
-                <strong>
-                  {localVerdict.allowed
-                    ? 'ALLOWED by __check_auth'
-                    : `BLOCKED: Error(Contract, #${localVerdict.errorCode}) ${verdictInfo.codeName}`}
-                </strong>
-                <div style={{ marginTop: '0.3rem' }}>
-                  {verdictInfo.explanation}
-                </div>
-                <div className="verdict-meta tabular">
-                  Tx cumulative outflow:{' '}
-                  {formatXlm(localVerdict.cumulativeOutflowStroops)} | Projected
-                  window spend:{' '}
-                  {formatXlm(localVerdict.projectedWindowSpentStroops)}
-                </div>
+                {ATTACK_SCENARIOS.map((sc) => {
+                  const active = sc.id === selectedScenario.id;
+                  return (
+                    <label
+                      key={sc.id}
+                      className="scenario-radio"
+                      data-active={active}
+                    >
+                      <div>
+                        <input
+                          type="radio"
+                          name="attack_scenario"
+                          checked={active}
+                          onChange={() => {
+                            setSelectedScenarioId(sc.id);
+                            setLivePreflight({ loading: false });
+                          }}
+                        />
+                        <span className="scenario-title">{sc.title}</span>
+                      </div>
+                      <p className="scenario-desc">{sc.summary}</p>
+                    </label>
+                  );
+                })}
               </div>
 
-              <pre className="ast-box">
-                {JSON.stringify(
-                  contextNodes.map((n) => ({
-                    contract: shortAddr(n.contract, 8),
-                    fn_name: n.fnName,
-                    ...(n.from
-                      ? {
-                          from: shortAddr(n.from, 6),
-                          to: shortAddr(n.to || '', 6),
-                          amount: `${Number(n.amountStroops || 0n) / 1e7} XLM`,
-                        }
-                      : {}),
-                  })),
-                  null,
-                  2
-                )}
-              </pre>
+              <div className="lab-inspector">
+                <h2>Authorization tree evaluation</h2>
 
-              <div>
-                <button
-                  type="button"
-                  className="primary-btn"
-                  onClick={handleRunTestnetPreflight}
-                  disabled={livePreflight.loading}
+                <div className="slider-group">
+                  <div className="slider-field">
+                    <label htmlFor="spend-range">
+                      <span>Prior window spend</span>
+                      <span className="mono tabular">
+                        {priorWindowSpendXlm.toFixed(1)} /{' '}
+                        {windowBudgetXlm.toFixed(1)} XLM
+                      </span>
+                    </label>
+                    <input
+                      id="spend-range"
+                      type="range"
+                      min={0}
+                      max={Math.max(5, Math.ceil(windowBudgetXlm))}
+                      step={0.5}
+                      value={priorWindowSpendXlm}
+                      onChange={(e) =>
+                        setPriorWindowSpendXlm(parseFloat(e.target.value))
+                      }
+                    />
+                  </div>
+
+                  <div className="slider-field">
+                    <label htmlFor="ledger-range">
+                      <span>Ledger offset</span>
+                      <span className="mono tabular">
+                        +{ledgerAdvanceOffset} ledgers
+                      </span>
+                    </label>
+                    <input
+                      id="ledger-range"
+                      type="range"
+                      min={0}
+                      max={8500}
+                      step={50}
+                      value={ledgerAdvanceOffset}
+                      onChange={(e) =>
+                        setLedgerAdvanceOffset(parseInt(e.target.value, 10))
+                      }
+                    />
+                  </div>
+                </div>
+
+                <label className="freeze-checkbox">
+                  <input
+                    type="checkbox"
+                    checked={simulatedFrozen}
+                    onChange={(e) => setSimulatedFrozen(e.target.checked)}
+                  />
+                  <span>Simulate active Guardian circuit-breaker freeze</span>
+                </label>
+
+                <div
+                  className={`verdict-banner ${
+                    localVerdict.allowed ? 'status-ok' : 'status-err'
+                  }`}
                 >
-                  {livePreflight.loading
-                    ? 'Simulating on Stellar Testnet...'
-                    : 'Verify preflight against deployed Testnet contract'}
-                </button>
+                  <strong>
+                    {localVerdict.allowed
+                      ? 'ALLOWED by __check_auth'
+                      : `BLOCKED: Error(Contract, #${localVerdict.errorCode}) ${verdictInfo.codeName}`}
+                  </strong>
+                  <div style={{ marginTop: '0.3rem' }}>
+                    {verdictInfo.explanation}
+                  </div>
+                  <div className="verdict-meta tabular">
+                    Tx cumulative outflow:{' '}
+                    {formatXlm(localVerdict.cumulativeOutflowStroops)} |
+                    Projected window spend:{' '}
+                    {formatXlm(localVerdict.projectedWindowSpentStroops)}
+                  </div>
+                </div>
 
-                {livePreflight.result && (
-                  <div
-                    className={`verdict-banner ${
-                      livePreflight.result.allowed ? 'status-ok' : 'status-err'
-                    }`}
-                    style={{ marginTop: '0.75rem' }}
+                <pre className="ast-box">
+                  {JSON.stringify(
+                    contextNodes.map((n) => ({
+                      contract: shortAddr(n.contract, 8),
+                      fn_name: n.fnName,
+                      ...(n.from
+                        ? {
+                            from: shortAddr(n.from, 6),
+                            to: shortAddr(n.to || '', 6),
+                            amount: `${Number(n.amountStroops || 0n) / 1e7} XLM`,
+                          }
+                        : {}),
+                    })),
+                    null,
+                    2
+                  )}
+                </pre>
+
+                <div>
+                  <button
+                    type="button"
+                    className="primary-btn"
+                    onClick={handleRunTestnetPreflight}
+                    disabled={livePreflight.loading}
                   >
-                    Live Testnet RPC simulate_session_check at ledger #
-                    {livePreflight.result.currentLedger}:{' '}
-                    <strong>
-                      {livePreflight.result.allowed
-                        ? 'ALLOWED (#0)'
-                        : `BLOCKED Error(Contract, #${livePreflight.result.errorCode})`}
-                    </strong>
-                  </div>
-                )}
-                {livePreflight.error && (
-                  <div
-                    className="verdict-banner status-err"
-                    style={{ marginTop: '0.75rem' }}
-                  >
-                    RPC error: {livePreflight.error}
-                  </div>
-                )}
+                    {livePreflight.loading
+                      ? 'Simulating on Stellar Testnet...'
+                      : 'Verify preflight against deployed Testnet contract'}
+                  </button>
+
+                  {livePreflight.result && (
+                    <div
+                      className={`verdict-banner ${
+                        livePreflight.result.allowed
+                          ? 'status-ok'
+                          : 'status-err'
+                      }`}
+                      style={{ marginTop: '0.75rem' }}
+                    >
+                      Live Testnet RPC simulate_session_check at ledger #
+                      {livePreflight.result.currentLedger}:{' '}
+                      <strong>
+                        {livePreflight.result.allowed
+                          ? 'ALLOWED (#0)'
+                          : `BLOCKED Error(Contract, #${livePreflight.result.errorCode})`}
+                      </strong>
+                    </div>
+                  )}
+                  {livePreflight.error && (
+                    <div
+                      className="verdict-banner status-err"
+                      style={{ marginTop: '0.75rem' }}
+                    >
+                      RPC error: {livePreflight.error}
+                    </div>
+                  )}
+                </div>
               </div>
-            </div>
-          </section>
+            </section>
+
+            <IntegrationComposer
+              orbitAccountId={DEFAULT_ORBIT_ACCOUNT_ID}
+              x402MerchantId={DEFAULT_X402_MERCHANT_ID}
+              xlmSacId={DEFAULT_SAC_TOKEN_ID}
+              usdcSacId={effectiveUsdcSacId}
+              merchantRecipient={merchantRecipient}
+              sessionIdHex={
+                activeSession?.sessionIdHex ||
+                report?.actors?.agentSessionPubkeyHex ||
+                'a25ee6b2540a85f71ac58225860de59a93f4b164561057f8f7462e22898b443c'
+              }
+              latestLedger={baseLedger}
+            />
+          </>
         )}
 
         {activeTab === 'proofs' && (
           <>
+            {inspectedReceipt && (
+              <section
+                ref={receiptSectionRef}
+                className="receipt-strip"
+                aria-label="Verified on-chain proof receipt"
+              >
+                {inspectedReceipt.matched ? (
+                  <>
+                    <div className="receipt-top-row">
+                      <div className="receipt-title-group">
+                        <span className="status-pill status-ok">
+                          Verified On-Chain Receipt
+                        </span>
+                        <span className="receipt-op mono">
+                          {inspectedReceipt.key}
+                        </span>
+                        {inspectedReceipt.tx.description && (
+                          <span className="receipt-desc">
+                            {inspectedReceipt.tx.description}
+                          </span>
+                        )}
+                      </div>
+                      <div className="receipt-actions">
+                        <a
+                          className="cmd-btn cmd-btn-accent receipt-action-link"
+                          href={inspectedReceipt.tx.explorerUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                        >
+                          Stellar Expert
+                        </a>
+                        <button
+                          type="button"
+                          className="cmd-btn"
+                          onClick={() =>
+                            copyCliText(
+                              'receipt-url',
+                              `${PUBLIC_CONSOLE_BASE_URL}?tab=proofs&tx=${inspectedReceipt.tx.txHash}`
+                            )
+                          }
+                        >
+                          {copiedKey === 'receipt-url'
+                            ? 'Copied Proof URL'
+                            : 'Copy Proof URL'}
+                        </button>
+                        <button
+                          type="button"
+                          className="cmd-btn cmd-btn-ghost"
+                          onClick={() =>
+                            txLedgerSectionRef.current?.scrollIntoView({
+                              behavior: 'smooth',
+                              block: 'start',
+                            })
+                          }
+                        >
+                          TX Ledger
+                        </button>
+                        <button
+                          type="button"
+                          className="cmd-btn cmd-btn-ghost"
+                          onClick={handleDismissReceipt}
+                          aria-label="Close receipt inspector"
+                        >
+                          Close
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="receipt-meta-grid">
+                      <div className="receipt-meta-item">
+                        <span className="receipt-meta-label">Auth Mode</span>
+                        <span className="status-pill receipt-auth-pill">
+                          {formatAuthMode(inspectedReceipt.tx.authType)}
+                        </span>
+                      </div>
+                      <div className="receipt-meta-item">
+                        <span className="receipt-meta-label">Ledger</span>
+                        <span className="mono tabular receipt-meta-val">
+                          #{inspectedReceipt.tx.ledger.toLocaleString()}
+                        </span>
+                      </div>
+                      <div className="receipt-meta-item">
+                        <span className="receipt-meta-label">
+                          Finality Latency
+                        </span>
+                        <span className="mono tabular receipt-meta-val">
+                          {(() => {
+                            const ms =
+                              inspectedReceipt.tx.latencyMs ??
+                              inspectedReceipt.tx.finalityMs ??
+                              inspectedReceipt.tx.elapsedMs;
+                            return ms !== undefined
+                              ? `${formatLatencySec(ms)} (${Math.round(ms).toLocaleString()} ms)`
+                              : 'Confirmed';
+                          })()}
+                        </span>
+                      </div>
+                      <div className="receipt-meta-item receipt-hash-cell">
+                        <span className="receipt-meta-label">TX Hash</span>
+                        <a
+                          className="mono ext-link receipt-hash-val"
+                          href={inspectedReceipt.tx.explorerUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                        >
+                          {inspectedReceipt.tx.txHash}
+                        </a>
+                      </div>
+                    </div>
+                  </>
+                ) : (
+                  <div className="receipt-top-row">
+                    <div className="receipt-title-group">
+                      <span className="status-pill status-warn">
+                        {inspectedReceipt.loading
+                          ? 'Loading Proof Ledger'
+                          : 'External Testnet TX'}
+                      </span>
+                      <span className="mono receipt-hash-val">
+                        {inspectedReceipt.hash}
+                      </span>
+                    </div>
+                    <div className="receipt-actions">
+                      <a
+                        className="cmd-btn cmd-btn-accent receipt-action-link"
+                        href={`https://stellar.expert/explorer/testnet/tx/${inspectedReceipt.hash}`}
+                        target="_blank"
+                        rel="noreferrer"
+                      >
+                        Open Stellar Expert
+                      </a>
+                      <button
+                        type="button"
+                        className="cmd-btn cmd-btn-ghost"
+                        onClick={handleDismissReceipt}
+                      >
+                        Close
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </section>
+            )}
+
             {report?.latencyStats && (
-              <section className="telemetry-sheet" style={{ marginTop: 0 }}>
+              <section
+                className="telemetry-sheet"
+                style={{ marginTop: inspectedReceipt ? '1rem' : 0 }}
+              >
                 <div className="metric-strip">
                   <div className="metric-cell">
                     <div className="metric-label">Confirmed TXs</div>
@@ -2051,6 +2293,8 @@ export default function App() {
                 </div>
               </section>
             )}
+
+            <HeadToHeadBench />
 
             <section className="section-block">
               <h2>Deployed Stellar Testnet contract identifiers</h2>
@@ -2104,8 +2348,16 @@ export default function App() {
               </div>
             </section>
 
-            <section className="section-block">
-              <h2>Confirmed Testnet transactions & blocked attack proofs</h2>
+            <section ref={txLedgerSectionRef} className="section-block">
+              <div className="section-head-row">
+                <h2>Confirmed Testnet transactions & blocked attack proofs</h2>
+                {inspectedReceipt?.matched && (
+                  <span className="mono receipt-inline-tag">
+                    Active receipt: {inspectedReceipt.key} (#
+                    {inspectedReceipt.tx.ledger})
+                  </span>
+                )}
+              </div>
               {report?.allowedTransactions ? (
                 <div className="data-table-wrap">
                   <table className="data-table">
@@ -2115,6 +2367,7 @@ export default function App() {
                         <th>Ledger</th>
                         <th>On-chain verdict</th>
                         <th>Transaction hash / RPC rejection</th>
+                        <th>Receipt</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -2122,8 +2375,14 @@ export default function App() {
                         ([key, tx]) => {
                           const latencyMs =
                             tx.latencyMs ?? tx.finalityMs ?? tx.elapsedMs;
+                          const isInspected =
+                            inspectedTxHash?.toLowerCase() ===
+                            tx.txHash.toLowerCase();
                           return (
-                            <tr key={key}>
+                            <tr
+                              key={key}
+                              data-inspected={isInspected || undefined}
+                            >
                               <td className="mono">{key}</td>
                               <td className="mono tabular">
                                 #{tx.ledger}
@@ -2146,6 +2405,19 @@ export default function App() {
                                   {tx.txHash}
                                 </a>
                               </td>
+                              <td>
+                                <button
+                                  type="button"
+                                  className={`receipt-row-btn ${
+                                    isInspected ? 'receipt-row-btn-active' : ''
+                                  }`}
+                                  onClick={() => handleInspectReceipt(tx.txHash)}
+                                >
+                                  {isInspected
+                                    ? 'Inspecting'
+                                    : 'Inspect receipt'}
+                                </button>
+                              </td>
                             </tr>
                           );
                         }
@@ -2166,6 +2438,9 @@ export default function App() {
                                   ?.codeName
                               }{' '}
                               (0 stroops lost)
+                            </td>
+                            <td className="mono receipt-row-muted">
+                              Pre-auth reject
                             </td>
                           </tr>
                         )

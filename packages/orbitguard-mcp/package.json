@@ -1,0 +1,52 @@
+{
+  "name": "@orbitguard/mcp",
+  "version": "1.0.0",
+  "description": "OrbitGuard TypeScript/ESM SDK and Model Context Protocol (MCP) stdio server for Stellar Soroban Custom Account (__check_auth) AI agent firewalls.",
+  "type": "module",
+  "license": "MIT",
+  "main": "./src/index.mjs",
+  "types": "./src/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./src/index.d.ts",
+      "import": "./src/index.mjs"
+    },
+    "./sdk": {
+      "types": "./src/sdk.d.ts",
+      "import": "./src/sdk.mjs"
+    },
+    "./mcp-server": {
+      "import": "./src/mcp-server.mjs"
+    }
+  },
+  "bin": {
+    "orbitguard-mcp": "./bin/orbitguard-mcp.mjs"
+  },
+  "files": [
+    "bin/",
+    "src/",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=18.18.0"
+  },
+  "scripts": {
+    "start": "node ./bin/orbitguard-mcp.mjs",
+    "test": "node ./test/mcp.test.mjs"
+  },
+  "keywords": [
+    "stellar",
+    "soroban",
+    "mcp",
+    "model-context-protocol",
+    "ai-agent",
+    "x402",
+    "custom-account",
+    "passkey",
+    "firewall",
+    "orbitguard"
+  ],
+  "dependencies": {
+    "@stellar/stellar-sdk": "^13.0.0"
+  }
+}
