@@ -176,7 +176,7 @@ cd agent-demo && npm install && npm run testnet:verify && npm run testnet:audit
 - **Real On-Chain & Live RPC**: `OrbitAccount` (`__check_auth`), `X402MerchantDemo`, Native XLM SAC, and Classic-wrapped USDC SAC run live on Stellar Testnet. Both WebAuthn `secp256r1` Passkey authorizations and all 16 scenario transactions executed and settled on Stellar Testnet. The Web Console fetches live custody balances, session caps, timelock states, audit entries, and `simulate_session_check()` verdicts directly from `https://soroban-testnet.stellar.org`.
 - **Simulated / Local Harness Components**:
   1. In `agent-demo/src/run_agent_scenarios.mjs`, AI agent prompt-injection and runaway burst payloads are deterministically scripted in Node.js (rather than calling a live paid LLM API key) so judges can reproduce every Testnet transaction without external API credentials.
-  2. In `web/`, the interactive Attack Lab pairs an instant client-side TypeScript mirror (`web/src/lib/attackLab.ts`) for slider exploration with a live `"Verify preflight against deployed Testnet contract"` button calling `OrbitAccount::simulate_session_check` on Stellar Testnet RPC.
+  2. In `web/`, the interactive Command Console and Attack Lab pair instant zero-wallet simulation controls (`?demo=x402`, `?demo=approve`, `?demo=burst`, `?demo=freeze`) and slider exploration (`web/src/lib/attackLab.ts`) with a live `"Verify on Live Testnet"` button calling `OrbitAccount::simulate_session_check` on Stellar Testnet RPC.
 
 ---
 

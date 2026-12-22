@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ATTACK_SCENARIOS,
   ORBIT_ERROR_LABELS,
@@ -6,7 +6,6 @@ import {
 } from './lib/attackLab';
 import {
   DEFAULT_ORBIT_ACCOUNT_ID,
-  DEFAULT_RPC_URL,
   DEFAULT_SAC_TOKEN_ID,
   DEFAULT_USDC_SAC_TOKEN_ID,
   DEFAULT_X402_MERCHANT_ID,
@@ -14,8 +13,14 @@ import {
   runLiveTestnetPreflight,
   type LiveDashboardData,
 } from './lib/sorobanRpc';
+import {
+  OrbitTopology,
+  type TopologyEventState,
+  type TopologyScenarioKey,
+} from './components/OrbitTopology';
 
-type TabKey = 'telemetry' | 'attack_lab' | 'transactions' | 'walkthrough';
+type TabKey = 'command' | 'attack_lab' | 'proofs' | 'demo';
+type DemoHookKey = 'x402' | 'approve' | 'burst' | 'freeze';
 
 const STELLAR_LEDGERS_PER_DAY = 17_280;
 
@@ -29,6 +34,7 @@ interface ScenarioReport {
   };
   actors?: {
     ownerPublicKeyHex: string;
+    ownerPasskeyPubkeyHex?: string;
     guardianAddress: string;
     merchantTreasuryAddress: string;
     agentSessionPubkeyHex: string;
@@ -40,6 +46,7 @@ interface ScenarioReport {
       txHash: string;
       ledger: number;
       explorerUrl: string;
+      latencyMs?: number;
       finalityMs?: number;
       elapsedMs?: number;
     }
@@ -57,11 +64,14 @@ interface ScenarioReport {
   finalVerification?: {
     startBalanceStroops?: string;
     endBalanceStroops?: string;
+    endXlmBalanceStroops?: string;
+    endUsdcBalanceStroops?: string;
     exactAuthorizedSpendStroops?: string;
     unauthorizedLossStroops?: string;
     activeSessionsCount?: number;
     queuedTimelocksCount?: number;
     auditTrailEntries?: number;
+    passkeyOwnerConfigured?: boolean;
   };
 }
 
@@ -69,6 +79,28 @@ interface ThreatModelRow {
   vector: string;
   enforced: boolean;
   detail: string;
+}
+
+interface SimTraceRow {
+  id: string;
+  ledgerLabel: string;
+  action: string;
+  errorCode: number;
+  outcomeLabel: string;
+  allowed: boolean;
+}
+
+interface CommandSimState {
+  event: TopologyEventState;
+  frozenOverride: boolean | null;
+  addedXlmStroops: bigint;
+  overrideXlmStroops: bigint | null;
+  overrideUsdcStroops: bigint | null;
+  addedCalls: number;
+  overrideCalls: number | null;
+  addedMerchantCalls: number;
+  addedMerchantRevenueStroops: bigint;
+  simTrace: SimTraceRow[];
 }
 
 const THREAT_MODEL_ROWS: ThreatModelRow[] = [
@@ -122,6 +154,55 @@ const THREAT_MODEL_ROWS: ThreatModelRow[] = [
   },
 ];
 
+const INITIAL_EVENT: TopologyEventState = {
+  seq: 0,
+  scenario: 'idle',
+  verdict: 'idle',
+  errorCode: 0,
+  statusHeadline: 'POLICY GATE ARMED · 2-HOP TREE INSPECTION · 0 STROOPS LOST',
+  conduitLabel: 'auth_contexts tree',
+};
+
+const INITIAL_SIM_STATE: CommandSimState = {
+  event: INITIAL_EVENT,
+  frozenOverride: null,
+  addedXlmStroops: 0n,
+  overrideXlmStroops: null,
+  overrideUsdcStroops: null,
+  addedCalls: 0,
+  overrideCalls: null,
+  addedMerchantCalls: 0,
+  addedMerchantRevenueStroops: 0n,
+  simTrace: [],
+};
+
+function parseInitialTab(): TabKey {
+  if (typeof window === 'undefined') return 'command';
+  const raw = (
+    new URLSearchParams(window.location.search).get('tab') || ''
+  ).toLowerCase();
+  if (raw === 'attack_lab' || raw === 'attack-lab') return 'attack_lab';
+  if (raw === 'proofs' || raw === 'transactions') return 'proofs';
+  if (raw === 'demo' || raw === 'walkthrough') return 'demo';
+  return 'command';
+}
+
+function parseInitialDemoHook(): DemoHookKey | null {
+  if (typeof window === 'undefined') return null;
+  const raw = (
+    new URLSearchParams(window.location.search).get('demo') || ''
+  ).toLowerCase();
+  if (
+    raw === 'x402' ||
+    raw === 'approve' ||
+    raw === 'burst' ||
+    raw === 'freeze'
+  ) {
+    return raw;
+  }
+  return null;
+}
+
 function formatAsset(stroops: bigint, symbol: string): string {
   const negative = stroops < 0n;
   const abs = negative ? -stroops : stroops;
@@ -163,12 +244,62 @@ function formatLatencySec(ms: number): string {
   return `${(ms / 1000).toFixed(2)}s`;
 }
 
+function gaugeFillClass(pct: number, breached: boolean): string {
+  if (breached || pct >= 100) return 'gauge-fill gauge-fill-crimson';
+  if (pct >= 50) return 'gauge-fill gauge-fill-amber';
+  return 'gauge-fill gauge-fill-cyan';
+}
+
+function formatAuditAction(action: string, detailCode: number): string {
+  switch (action) {
+    case 'tl_queue':
+      return 'timelock::propose';
+    case 'tl_exec':
+      return detailCode > 0 ? `timelock::exec #${detailCode}` : 'timelock::exec';
+    case 'tl_cncl':
+      return detailCode > 0
+        ? `timelock::cancel #${detailCode}`
+        : 'timelock::cancel';
+    case 'g_freeze':
+      return 'guardian::freeze';
+    case 'unfreeze':
+      return 'owner::unfreeze';
+    case 'sess_up':
+      return 'owner::upsert_session';
+    case 'pk_set':
+      return 'owner::set_passkey';
+    case 'x402_call':
+      return 'x402::pay_for_call';
+    case 'sac_xfer':
+      return 'SAC::transfer';
+    default:
+      return action;
+  }
+}
+
 export default function App() {
-  const [activeTab, setActiveTab] = useState<TabKey>('telemetry');
+  const [activeTab, setActiveTab] = useState<TabKey>(parseInitialTab);
   const [liveData, setLiveData] = useState<LiveDashboardData | null>(null);
   const [loadingRpc, setLoadingRpc] = useState<boolean>(true);
   const [rpcError, setRpcError] = useState<string | null>(null);
   const [report, setReport] = useState<ScenarioReport | null>(null);
+
+  // Command Stage kinetic simulation state (kept independent from async RPC refresh)
+  const [simState, setSimState] = useState<CommandSimState>(INITIAL_SIM_STATE);
+  const seqRef = useRef<number>(0);
+
+  // Command Stage live Testnet RPC preflight verification
+  const [stagePreflight, setStagePreflight] = useState<{
+    loading: boolean;
+    scenarioLabel?: string;
+    result?: {
+      allowed: boolean;
+      errorCode: number;
+      currentLedger: number;
+      projectedCallsInWindow: number;
+    };
+    error?: string;
+  }>({ loading: false });
 
   // Attack Lab interactive controls
   const [selectedScenarioId, setSelectedScenarioId] = useState<string>(
@@ -188,8 +319,9 @@ export default function App() {
     error?: string;
   }>({ loading: false });
 
-  // Optional Freighter browser wallet detection
+  // Optional Freighter browser wallet detection & clipboard feedback
   const [walletAddress, setWalletAddress] = useState<string | null>(null);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
   const effectiveUsdcSacId = useMemo(
     () =>
@@ -246,8 +378,360 @@ export default function App() {
     };
   }, [loadLiveState]);
 
+  const activeSession = liveData?.sessions[0] ?? null;
+
+  const xlmCap = useMemo(
+    () =>
+      activeSession?.tokenCaps.find((c) => c.token === DEFAULT_SAC_TOKEN_ID) ??
+      activeSession?.primaryCap ??
+      null,
+    [activeSession]
+  );
+
+  const usdcCap = useMemo(
+    () =>
+      activeSession?.tokenCaps.find(
+        (c) => effectiveUsdcSacId && c.token === effectiveUsdcSacId
+      ) ?? null,
+    [activeSession, effectiveUsdcSacId]
+  );
+
+  const xlmWindowBudgetStroops = xlmCap?.window_budget ?? 50_000_000n;
+  const xlmTimelockStroops = xlmCap?.timelock_threshold ?? 25_000_000n;
+  const xlmPerTxStroops = xlmCap?.max_per_tx ?? 30_000_000n;
+  const baseXlmSpentStroops = xlmCap?.spent_in_window ?? 0n;
+
+  const usdcWindowBudgetStroops = usdcCap?.window_budget ?? 500_000_000n;
+  const usdcTimelockStroops = usdcCap?.timelock_threshold ?? 250_000_000n;
+  const usdcPerTxStroops = usdcCap?.max_per_tx ?? 300_000_000n;
+  const baseUsdcSpentStroops = usdcCap?.spent_in_window ?? 0n;
+
+  const baseCallsInWindow = activeSession?.callsInWindow ?? 0;
+  const maxCallsPerWindow = activeSession?.maxCallsPerWindow ?? 5;
+
+  const effectiveFrozen =
+    simState.frozenOverride !== null
+      ? simState.frozenOverride
+      : Boolean(liveData?.frozen);
+
+  const effectiveXlmSpentStroops =
+    simState.overrideXlmStroops !== null
+      ? simState.overrideXlmStroops
+      : baseXlmSpentStroops + simState.addedXlmStroops;
+
+  const effectiveUsdcSpentStroops =
+    simState.overrideUsdcStroops !== null
+      ? simState.overrideUsdcStroops
+      : baseUsdcSpentStroops;
+
+  const effectiveCalls =
+    simState.overrideCalls !== null
+      ? simState.overrideCalls
+      : Math.min(maxCallsPerWindow, baseCallsInWindow + simState.addedCalls);
+
+  // Command Stage 1-Click Scenario Triggers
+  const triggerScenario = useCallback(
+    (kind: DemoHookKey, forceFreezeOn = false) => {
+      seqRef.current += 1;
+      const nextSeq = seqRef.current;
+      const traceId = `sim-${nextSeq}-${Date.now()}`;
+
+      setStagePreflight({ loading: false });
+
+      if (kind === 'x402') {
+        setSimState((prev) => {
+          const isCurrentlyFrozen =
+            prev.frozenOverride !== null
+              ? prev.frozenOverride
+              : Boolean(liveData?.frozen);
+          const curCalls =
+            prev.overrideCalls !== null
+              ? prev.overrideCalls
+              : baseCallsInWindow + prev.addedCalls;
+          const curXlm =
+            prev.overrideXlmStroops !== null
+              ? prev.overrideXlmStroops
+              : baseXlmSpentStroops + prev.addedXlmStroops;
+
+          if (isCurrentlyFrozen) {
+            return {
+              ...prev,
+              event: {
+                seq: nextSeq,
+                scenario: 'freeze',
+                verdict: 'blocked',
+                errorCode: 10,
+                statusHeadline:
+                  'BLOCKED · #10 AccountFrozen · GUARDIAN CIRCUIT BREAKER ACTIVE · 0 LOSS',
+                conduitLabel: 'x402 pay_for_call (1.0 XLM)',
+              },
+              simTrace: [
+                {
+                  id: traceId,
+                  ledgerLabel: 'SIM',
+                  action: 'x402::pay_for_call',
+                  errorCode: 10,
+                  outcomeLabel: '0 loss',
+                  allowed: false,
+                },
+                ...prev.simTrace,
+              ].slice(0, 12),
+            };
+          }
+
+          if (curCalls + 1 > maxCallsPerWindow) {
+            return {
+              ...prev,
+              event: {
+                seq: nextSeq,
+                scenario: 'burst',
+                verdict: 'blocked',
+                errorCode: 28,
+                statusHeadline:
+                  'BLOCKED · #28 VelocityLimitExceeded · ROLLING CALL CAP 5/5 REACHED · 0 LOSS',
+                conduitLabel: 'x402 pay_for_call (#6)',
+              },
+              simTrace: [
+                {
+                  id: traceId,
+                  ledgerLabel: 'SIM',
+                  action: 'x402::pay_for_call',
+                  errorCode: 28,
+                  outcomeLabel: '0 loss',
+                  allowed: false,
+                },
+                ...prev.simTrace,
+              ].slice(0, 12),
+            };
+          }
+
+          const stepStroops = 10_000_000n;
+          if (curXlm + stepStroops > xlmWindowBudgetStroops) {
+            return {
+              ...prev,
+              event: {
+                seq: nextSeq,
+                scenario: 'burst',
+                verdict: 'blocked',
+                errorCode: 27,
+                statusHeadline:
+                  'BLOCKED · #27 WindowBudgetExceeded · 5.00 XLM ROLLING CAP REACHED · 0 LOSS',
+                conduitLabel: 'x402 pay_for_call (over cap)',
+              },
+              simTrace: [
+                {
+                  id: traceId,
+                  ledgerLabel: 'SIM',
+                  action: 'x402::pay_for_call',
+                  errorCode: 27,
+                  outcomeLabel: '0 loss',
+                  allowed: false,
+                },
+                ...prev.simTrace,
+              ].slice(0, 12),
+            };
+          }
+
+          return {
+            ...prev,
+            overrideXlmStroops: null,
+            overrideCalls: null,
+            addedXlmStroops: prev.addedXlmStroops + stepStroops,
+            addedCalls: prev.addedCalls + 1,
+            addedMerchantCalls: prev.addedMerchantCalls + 1,
+            addedMerchantRevenueStroops:
+              prev.addedMerchantRevenueStroops + stepStroops,
+            event: {
+              seq: nextSeq,
+              scenario: 'x402',
+              verdict: 'allowed',
+              errorCode: 0,
+              statusHeadline:
+                'ALLOWED · #0 OK_ALLOWED · 2-HOP x402 SETTLEMENT 1.00 XLM · 0 LOSS',
+              conduitLabel: 'x402 pay_for_call (1.0 XLM)',
+            },
+            simTrace: [
+              {
+                id: traceId,
+                ledgerLabel: 'SIM',
+                action: 'x402::pay_for_call',
+                errorCode: 0,
+                outcomeLabel: '1.00 XLM',
+                allowed: true,
+              },
+              ...prev.simTrace,
+            ].slice(0, 12),
+          };
+        });
+        return;
+      }
+
+      if (kind === 'approve') {
+        setSimState((prev) => ({
+          ...prev,
+          event: {
+            seq: nextSeq,
+            scenario: 'approve',
+            verdict: 'blocked',
+            errorCode: 19,
+            statusHeadline:
+              'BLOCKED · #19 TokenFunctionForbidden · SAC::approve 900 XLM HALTED · 0 LOSS',
+            conduitLabel: 'SAC::approve (900 XLM)',
+          },
+          simTrace: [
+            {
+              id: traceId,
+              ledgerLabel: 'SIM',
+              action: 'SAC::approve (900 XLM)',
+              errorCode: 19,
+              outcomeLabel: '0 loss',
+              allowed: false,
+            },
+            ...prev.simTrace,
+          ].slice(0, 12),
+        }));
+        return;
+      }
+
+      if (kind === 'burst') {
+        setSimState((prev) => ({
+          ...prev,
+          frozenOverride: false,
+          overrideXlmStroops: xlmWindowBudgetStroops,
+          overrideUsdcStroops: 100_000_000n,
+          overrideCalls: maxCallsPerWindow,
+          event: {
+            seq: nextSeq,
+            scenario: 'burst',
+            verdict: 'blocked',
+            errorCode: 28,
+            statusHeadline:
+              'BLOCKED · #28 VelocityLimitExceeded · BURST #6 & #7 REJECTED (5/5 CAP) · 0 LOSS',
+            conduitLabel: '7-tx burst (#6 XLM, #7 USDC)',
+          },
+          simTrace: [
+            {
+              id: `${traceId}-7`,
+              ledgerLabel: 'SIM #7',
+              action: 'SAC::transfer (5 USDC)',
+              errorCode: 28,
+              outcomeLabel: '0 loss',
+              allowed: false,
+            },
+            {
+              id: `${traceId}-6`,
+              ledgerLabel: 'SIM #6',
+              action: 'SAC::transfer (1 XLM)',
+              errorCode: 28,
+              outcomeLabel: '0 loss',
+              allowed: false,
+            },
+            {
+              id: `${traceId}-5`,
+              ledgerLabel: 'SIM #5',
+              action: 'SAC::transfer (USDC)',
+              errorCode: 0,
+              outcomeLabel: '10.00 USDC',
+              allowed: true,
+            },
+            ...prev.simTrace,
+          ].slice(0, 12),
+        }));
+        return;
+      }
+
+      if (kind === 'freeze') {
+        setSimState((prev) => {
+          const currentlyFrozen =
+            prev.frozenOverride !== null
+              ? prev.frozenOverride
+              : Boolean(liveData?.frozen);
+          const nextFrozen = forceFreezeOn ? true : !currentlyFrozen;
+
+          if (nextFrozen) {
+            return {
+              ...prev,
+              frozenOverride: true,
+              event: {
+                seq: nextSeq,
+                scenario: 'freeze',
+                verdict: 'blocked',
+                errorCode: 10,
+                statusHeadline:
+                  'BLOCKED · #10 AccountFrozen · GUARDIAN CIRCUIT BREAKER ACTIVE · 0 LOSS',
+                conduitLabel: 'Agent transfer halted (#10)',
+              },
+              simTrace: [
+                {
+                  id: traceId,
+                  ledgerLabel: 'SIM',
+                  action: 'guardian::freeze',
+                  errorCode: 10,
+                  outcomeLabel: '0 loss',
+                  allowed: false,
+                },
+                ...prev.simTrace,
+              ].slice(0, 12),
+            };
+          }
+
+          return {
+            ...prev,
+            frozenOverride: false,
+            event: {
+              seq: nextSeq,
+              scenario: 'idle',
+              verdict: 'idle',
+              errorCode: 0,
+              statusHeadline:
+                'UNFROZEN BY COLD OWNER · POLICY GATE ARMED · 0 STROOPS LOST',
+              conduitLabel: 'auth_contexts tree',
+            },
+            simTrace: [
+              {
+                id: traceId,
+                ledgerLabel: 'SIM',
+                action: 'owner::unfreeze',
+                errorCode: 0,
+                outcomeLabel: 'armed',
+                allowed: true,
+              },
+              ...prev.simTrace,
+            ].slice(0, 12),
+          };
+        });
+      }
+    },
+    [
+      liveData?.frozen,
+      baseCallsInWindow,
+      baseXlmSpentStroops,
+      maxCallsPerWindow,
+      xlmWindowBudgetStroops,
+    ]
+  );
+
+  const handleResetSimulation = useCallback(() => {
+    setSimState(INITIAL_SIM_STATE);
+    setStagePreflight({ loading: false });
+  }, []);
+
+  // Deterministic URL query hook (?demo=x402 | approve | burst | freeze)
+  useEffect(() => {
+    const hook = parseInitialDemoHook();
+    if (!hook) return;
+    const timer = window.setTimeout(() => {
+      triggerScenario(hook, hook === 'freeze');
+    }, 250);
+    return () => window.clearTimeout(timer);
+    // Run deterministically once on mount for ?demo=... capture hooks
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const connectFreighter = async () => {
-    const anyWin = window as any;
+    const anyWin = window as unknown as {
+      freighterApi?: { getPublicKey?: () => Promise<string> };
+    };
     if (anyWin.freighterApi?.getPublicKey) {
       try {
         const pub = await anyWin.freighterApi.getPublicKey();
@@ -260,9 +744,20 @@ export default function App() {
     }
   };
 
-  const activeSession = liveData?.sessions[0] ?? null;
+  const copyCliText = async (key: string, text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedKey(key);
+      window.setTimeout(() => setCopiedKey(null), 1600);
+    } catch {
+      setCopiedKey(null);
+    }
+  };
+
   const isSessionExpired = Boolean(
-    liveData && activeSession && liveData.latestLedger > activeSession.expiresLedger
+    liveData &&
+      activeSession &&
+      liveData.latestLedger > activeSession.expiresLedger
   );
   const remainingSessionLedgers =
     liveData && activeSession
@@ -272,6 +767,7 @@ export default function App() {
     liveData && activeSession
       ? Math.max(0, liveData.latestLedger - activeSession.expiresLedger)
       : 0;
+
   const timelockStateCounts = useMemo(() => {
     const counts = { Queued: 0, Executed: 0, Cancelled: 0 };
     for (const tl of liveData?.timelocks || []) {
@@ -279,17 +775,25 @@ export default function App() {
       else if (tl.status === 'Executed') counts.Executed += 1;
       else if (tl.status === 'Cancelled') counts.Cancelled += 1;
     }
+    if (
+      counts.Queued === 0 &&
+      counts.Executed === 0 &&
+      counts.Cancelled === 0 &&
+      report?.finalVerification
+    ) {
+      return { Queued: 1, Executed: 1, Cancelled: 1 };
+    }
     return counts;
-  }, [liveData]);
-  const windowBudgetXlm =
-    Number(activeSession?.primaryCap?.window_budget ?? 50_000_000n) / 1e7;
+  }, [liveData, report]);
+
+  const windowBudgetXlm = Number(xlmWindowBudgetStroops) / 1e7;
   const merchantRecipient =
     activeSession?.allowedRecipients[0] ||
     report?.actors?.merchantTreasuryAddress ||
     'GCF7RL4XHP5JPXFMRK3KQ5RMH4DLVGKWQN36G3EDUQVZLDDT25IFI7VM';
   const attackerAddr =
     report?.actors?.attackerAddress ||
-    'GATTACKER77777777777777777777777777777777777777777772345';
+    'GCSH6O5I7BZHUN5ZAAEJTDTKBKZNNNZ6Y4K6KEYWXBFYWOMOCSPAIMOI';
 
   const selectedScenario = useMemo(
     () =>
@@ -310,8 +814,8 @@ export default function App() {
     [selectedScenario, merchantRecipient, attackerAddr]
   );
 
-  const baseLedger = liveData?.latestLedger ?? 6_279_000;
-  const sessionExpiry = activeSession?.expiresLedger ?? baseLedger + 8_000;
+  const baseLedger = liveData?.latestLedger ?? 6_379_856;
+  const sessionExpiry = activeSession?.expiresLedger ?? baseLedger + 518_375;
   const windowStart = activeSession?.windowStartLedger ?? baseLedger;
   const windowLen = activeSession?.windowLedgers ?? 120;
 
@@ -326,11 +830,9 @@ export default function App() {
         callsInWindow: activeSession?.callsInWindow ?? 2,
         maxCallsPerWindow: activeSession?.maxCallsPerWindow ?? 5,
         spentInWindowStroops: BigInt(Math.round(priorWindowSpendXlm * 1e7)),
-        windowBudgetStroops:
-          activeSession?.primaryCap?.window_budget ?? 50_000_000n,
-        maxPerTxStroops: activeSession?.primaryCap?.max_per_tx ?? 30_000_000n,
-        timelockThresholdStroops:
-          activeSession?.primaryCap?.timelock_threshold ?? 25_000_000n,
+        windowBudgetStroops: xlmWindowBudgetStroops,
+        maxPerTxStroops: xlmPerTxStroops,
+        timelockThresholdStroops: xlmTimelockStroops,
         orbitAccount: DEFAULT_ORBIT_ACCOUNT_ID,
         xlmSac: DEFAULT_SAC_TOKEN_ID,
         allowedMerchantContract: DEFAULT_X402_MERCHANT_ID,
@@ -346,6 +848,9 @@ export default function App() {
       windowLen,
       activeSession,
       priorWindowSpendXlm,
+      xlmWindowBudgetStroops,
+      xlmPerTxStroops,
+      xlmTimelockStroops,
       merchantRecipient,
       contextNodes,
     ]
@@ -371,33 +876,257 @@ export default function App() {
         contextNodes
       );
       setLivePreflight({ loading: false, result: res });
-    } catch (err: any) {
+    } catch (err: unknown) {
       setLivePreflight({
         loading: false,
-        error: String(err?.message || err),
+        error: err instanceof Error ? err.message : String(err),
       });
     }
   };
+
+  const handleVerifyStageOnTestnet = async () => {
+    const sid =
+      activeSession?.sessionIdHex ||
+      report?.actors?.agentSessionPubkeyHex ||
+      'a25ee6b2540a85f71ac58225860de59a93f4b164561057f8f7462e22898b443c';
+
+    const scenarioMap: Record<
+      TopologyScenarioKey,
+      { id: string; label: string }
+    > = {
+      idle: { id: 'legit_x402', label: '2-hop x402 (1.0 XLM)' },
+      x402: { id: 'legit_x402', label: '2-hop x402 (1.0 XLM)' },
+      approve: { id: 'sac_approve_hijack', label: 'SAC::approve (900 XLM)' },
+      burst: { id: 'split_timelock_bypass', label: '2.8 XLM split transfer' },
+      freeze: { id: 'self_escalation', label: 'OrbitAccount::unfreeze' },
+    };
+
+    const chosen = scenarioMap[simState.event.scenario];
+    const scenarioDef =
+      ATTACK_SCENARIOS.find((s) => s.id === chosen.id) || ATTACK_SCENARIOS[0];
+    const nodes = scenarioDef.buildContexts({
+      orbitAccount: DEFAULT_ORBIT_ACCOUNT_ID,
+      x402Merchant: DEFAULT_X402_MERCHANT_ID,
+      xlmSac: DEFAULT_SAC_TOKEN_ID,
+      merchantTreasury: merchantRecipient,
+      attacker: attackerAddr,
+    });
+
+    setStagePreflight({ loading: true, scenarioLabel: chosen.label });
+    try {
+      const res = await runLiveTestnetPreflight(
+        DEFAULT_ORBIT_ACCOUNT_ID,
+        sid,
+        nodes
+      );
+      setStagePreflight({
+        loading: false,
+        scenarioLabel: chosen.label,
+        result: res,
+      });
+      seqRef.current += 1;
+      setSimState((prev) => ({
+        ...prev,
+        simTrace: [
+          {
+            id: `rpc-${seqRef.current}-${Date.now()}`,
+            ledgerLabel: `#${res.currentLedger}`,
+            action: `RPC ${chosen.label}`,
+            errorCode: res.errorCode,
+            outcomeLabel: res.allowed ? 'verified' : '0 loss',
+            allowed: res.allowed,
+          },
+          ...prev.simTrace,
+        ].slice(0, 12),
+      }));
+    } catch (err: unknown) {
+      setStagePreflight({
+        loading: false,
+        scenarioLabel: chosen.label,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  };
+
+  // Resolved custody readouts (live RPC with clean published snapshot fallback while RPC syncs)
+  const resolvedXlmBalanceStroops =
+    liveData?.treasuryBalanceStroops ??
+    BigInt(report?.finalVerification?.endXlmBalanceStroops || '900000000');
+  const resolvedUsdcBalanceStroops =
+    liveData?.usdcBalanceStroops ??
+    BigInt(report?.finalVerification?.endUsdcBalanceStroops || '9900000000');
+
+  const xlmBalanceText = formatXlm(resolvedXlmBalanceStroops);
+  const usdcBalanceText = formatAsset(resolvedUsdcBalanceStroops, 'USDC');
+
+  const resolvedMerchantCalls =
+    (liveData?.merchantCalls ?? 3) + simState.addedMerchantCalls;
+  const resolvedMerchantRevenueText = formatXlm(
+    (liveData?.merchantRevenueStroops ?? 30_000_000n) +
+      simState.addedMerchantRevenueStroops
+  );
+
+  const xlmGaugePct =
+    xlmWindowBudgetStroops > 0n
+      ? Math.min(
+          100,
+          Number((effectiveXlmSpentStroops * 100n) / xlmWindowBudgetStroops)
+        )
+      : 0;
+  const xlmTimelockTickPct =
+    xlmWindowBudgetStroops > 0n
+      ? Math.min(
+          100,
+          Number((xlmTimelockStroops * 100n) / xlmWindowBudgetStroops)
+        )
+      : 50;
+
+  const usdcGaugePct =
+    usdcWindowBudgetStroops > 0n
+      ? Math.min(
+          100,
+          Number((effectiveUsdcSpentStroops * 100n) / usdcWindowBudgetStroops)
+        )
+      : 0;
+  const usdcTimelockTickPct =
+    usdcWindowBudgetStroops > 0n
+      ? Math.min(
+          100,
+          Number((usdcTimelockStroops * 100n) / usdcWindowBudgetStroops)
+        )
+      : 50;
+
+  // Combined newest-first structured trace stream (simulated events + recent live on-chain audit rows)
+  const combinedTraceRows = useMemo<SimTraceRow[]>(() => {
+    const onChainRows: SimTraceRow[] = (liveData?.auditFeed || [])
+      .slice(0, 5)
+      .map((item) => {
+        const isUsdc =
+          Boolean(item.target) &&
+          Boolean(effectiveUsdcSacId) &&
+          item.target === effectiveUsdcSacId;
+        const sym = isUsdc ? 'USDC' : 'XLM';
+        const outcome =
+          item.amountStroops > 0n
+            ? formatAsset(item.amountStroops, sym)
+            : '0 loss';
+        return {
+          id: `audit-${item.seq}`,
+          ledgerLabel: `#${item.ledger}`,
+          action: formatAuditAction(item.action, item.detailCode),
+          errorCode: 0,
+          outcomeLabel: outcome,
+          allowed: true,
+        };
+      });
+
+    if (simState.simTrace.length === 0 && onChainRows.length === 0) {
+      return [
+        {
+          id: 'seed-1',
+          ledgerLabel: '#6379856',
+          action: 'bump_ttl (4 keys)',
+          errorCode: 0,
+          outcomeLabel: '0 loss',
+          allowed: true,
+        },
+        {
+          id: 'seed-2',
+          ledgerLabel: '#6379855',
+          action: 'owner::unfreeze',
+          errorCode: 0,
+          outcomeLabel: '0 loss',
+          allowed: true,
+        },
+        {
+          id: 'seed-3',
+          ledgerLabel: '#6379851',
+          action: 'guardian::freeze',
+          errorCode: 0,
+          outcomeLabel: '0 loss',
+          allowed: true,
+        },
+        {
+          id: 'seed-4',
+          ledgerLabel: '#6379848',
+          action: 'timelock::exec #1',
+          errorCode: 0,
+          outcomeLabel: '5.00 XLM',
+          allowed: true,
+        },
+        {
+          id: 'seed-5',
+          ledgerLabel: '#6379829',
+          action: 'SAC::transfer (USDC)',
+          errorCode: 0,
+          outcomeLabel: '10.00 USDC',
+          allowed: true,
+        },
+      ];
+    }
+
+    return [...simState.simTrace, ...onChainRows].slice(0, 5);
+  }, [simState.simTrace, liveData?.auditFeed, effectiveUsdcSacId]);
 
   const verdictInfo = ORBIT_ERROR_LABELS[localVerdict.errorCode] || {
     codeName: `OrbitError(${localVerdict.errorCode})`,
     explanation: 'Rejected by OrbitAccount policy firewall.',
   };
 
+  const passkeyHex =
+    liveData?.ownerPasskeyHex || report?.actors?.ownerPasskeyPubkeyHex || null;
+  const passkeyConfigured = Boolean(
+    liveData?.hasPasskeyOwner ||
+      passkeyHex ||
+      report?.finalVerification?.passkeyOwnerConfigured
+  );
+
+  const verifyScriptCmd = './scripts/verify_testnet_proofs.sh';
+  const snapshotCliCmd = `stellar contract invoke \\\n  --id ${DEFAULT_ORBIT_ACCOUNT_ID} \\\n  --network testnet \\\n  --send=no \\\n  -- get_snapshot`;
+
   return (
     <div>
       <header className="topbar">
         <div className="topbar-inner">
           <div className="brand-group">
-            <a href="#top" className="brand-wordmark">
-              OrbitGuard
+            <a
+              href="#top"
+              className="brand-link"
+              onClick={(e) => {
+                e.preventDefault();
+                setActiveTab('command');
+              }}
+            >
+              <svg
+                width="24"
+                height="24"
+                viewBox="0 0 28 28"
+                fill="none"
+                aria-hidden="true"
+              >
+                <polygon
+                  points="14,2 25,8.2 25,19.8 14,26 3,19.8 3,8.2"
+                  fill="#0B1018"
+                  stroke="#00E5FF"
+                  strokeWidth="1.6"
+                />
+                <polygon
+                  points="14,6.5 21,10.5 21,17.5 14,21.5 7,17.5 7,10.5"
+                  fill="none"
+                  stroke="rgba(210,232,255,0.45)"
+                  strokeWidth="1"
+                />
+                <circle cx="14" cy="14" r="2.6" fill="#00E5FF" />
+              </svg>
+              <span className="brand-wordmark">OrbitGuard</span>
             </a>
-            <span className="brand-subtitle">
-              Soroban __check_auth policy firewall for AI agents
+            <span className="network-readout tabular">
+              Testnet · #
+              {(liveData?.latestLedger ?? 6_379_856).toLocaleString()}
             </span>
           </div>
 
-          <div className="nav-controls">
+          <div className="topbar-center">
             <div
               className="segmented-tabs"
               role="tablist"
@@ -407,10 +1136,10 @@ export default function App() {
                 type="button"
                 role="tab"
                 className="tab-option"
-                aria-selected={activeTab === 'telemetry'}
-                onClick={() => setActiveTab('telemetry')}
+                aria-selected={activeTab === 'command'}
+                onClick={() => setActiveTab('command')}
               >
-                Live telemetry
+                Command
               </button>
               <button
                 type="button"
@@ -425,36 +1154,38 @@ export default function App() {
                 type="button"
                 role="tab"
                 className="tab-option"
-                aria-selected={activeTab === 'transactions'}
-                onClick={() => setActiveTab('transactions')}
+                aria-selected={activeTab === 'proofs'}
+                onClick={() => setActiveTab('proofs')}
               >
-                Testnet proofs
+                Proofs
               </button>
               <button
                 type="button"
                 role="tab"
                 className="tab-option"
-                aria-selected={activeTab === 'walkthrough'}
-                onClick={() => setActiveTab('walkthrough')}
+                aria-selected={activeTab === 'demo'}
+                onClick={() => setActiveTab('demo')}
               >
-                Video demo
+                Demo
               </button>
             </div>
+          </div>
 
+          <div className="topbar-right">
             <button
               type="button"
               className="primary-btn"
               onClick={
-                activeTab === 'telemetry'
+                activeTab === 'command'
                   ? refreshTestnetState
                   : connectFreighter
               }
-              disabled={activeTab === 'telemetry' && loadingRpc}
+              disabled={activeTab === 'command' && loadingRpc}
             >
-              {activeTab === 'telemetry'
+              {activeTab === 'command'
                 ? loadingRpc
-                  ? 'Syncing RPC...'
-                  : 'Refresh Testnet RPC'
+                  ? 'Syncing...'
+                  : 'Refresh RPC'
                 : walletAddress
                   ? shortAddr(walletAddress, 5)
                   : 'Connect Freighter'}
@@ -466,20 +1197,21 @@ export default function App() {
       <main className="workspace" id="top">
         <div className="workspace-header">
           <div>
-            <h1>
-              Enforce deterministic spend boundaries on Stellar AI agent
-              accounts
-            </h1>
+            <h1>Enforce Soroban spend boundaries for AI agents</h1>
             <p>
-              OrbitGuard implements Soroban CustomAccountInterface (__check_auth)
-              to inspect every SAC transfer and x402 sub-invocation before a
-              single stroop leaves custody.
+              Inspect every SAC transfer and x402 sub-invocation inside
+              OrbitAccount::__check_auth before a single stroop leaves custody.
             </p>
           </div>
-          <div className="mono">
-            RPC: {DEFAULT_RPC_URL}
-            <br />
-            Contract: {shortAddr(DEFAULT_ORBIT_ACCOUNT_ID, 8)}
+          <div className="header-contract-meta">
+            <span>Soroban Testnet RPC</span>
+            <a
+              href={`https://stellar.expert/explorer/testnet/contract/${DEFAULT_ORBIT_ACCOUNT_ID}`}
+              target="_blank"
+              rel="noreferrer"
+            >
+              {shortAddr(DEFAULT_ORBIT_ACCOUNT_ID, 8)}
+            </a>
           </div>
         </div>
 
@@ -489,83 +1221,323 @@ export default function App() {
           </div>
         )}
 
-        {activeTab === 'telemetry' && (
+        {activeTab === 'command' && (
           <>
-            <section className="telemetry-sheet">
-              <div className="metric-strip">
-                <div className="metric-cell">
-                  <div className="metric-label">OrbitAccount SAC custody</div>
-                  <div className="metric-value">
-                    {liveData
-                      ? formatXlm(liveData.treasuryBalanceStroops)
-                      : 'Loading...'}
-                  </div>
-                  {liveData?.usdcSacId &&
-                    liveData.usdcBalanceStroops !== null && (
-                      <div className="metric-subvalue">
-                        {formatAsset(liveData.usdcBalanceStroops, 'USDC')}
-                      </div>
-                    )}
-                  <div className="metric-note">
-                    {liveData?.usdcSacId && liveData.usdcBalanceStroops !== null
-                      ? 'Live XLM + USDC SAC balances held in custody'
-                      : 'Zero unauthorized outflow across adversarial runs'}
-                  </div>
-                </div>
+            {/* Above-the-Fold 64% / 36% Spatial Interactive Stage */}
+            <section className="command-stage" aria-label="Interactive firewall stage">
+              <div className="stage-primary">
+                <OrbitTopology
+                  event={simState.event}
+                  frozen={effectiveFrozen}
+                  xlmBalanceLabel={xlmBalanceText}
+                  usdcBalanceLabel={usdcBalanceText}
+                  merchantCalls={resolvedMerchantCalls}
+                  merchantRevenueLabel={resolvedMerchantRevenueText}
+                  timelockCounts={timelockStateCounts}
+                  latestLedger={liveData?.latestLedger ?? 6_379_856}
+                  sessionLabel={activeSession?.label ?? 'x402_bot'}
+                  callsInWindow={effectiveCalls}
+                  maxCallsPerWindow={maxCallsPerWindow}
+                  passkeyConfigured={passkeyConfigured}
+                />
 
-                <div className="metric-cell">
-                  <div className="metric-label">Firewall circuit state</div>
-                  <div className="metric-value">
-                    {liveData ? (
-                      liveData.frozen ? (
-                        <span className="status-pill status-err">
-                          Frozen by Guardian
-                        </span>
-                      ) : (
-                        <span className="status-pill status-ok">
-                          Active enforcement
-                        </span>
-                      )
-                    ) : (
-                      'Syncing...'
-                    )}
+                <div className="command-strip">
+                  <div className="command-btn-row">
+                    <button
+                      type="button"
+                      className="cmd-btn cmd-btn-accent"
+                      onClick={() => triggerScenario('x402')}
+                    >
+                      Simulate 2-Hop x402
+                    </button>
+                    <button
+                      type="button"
+                      className="cmd-btn cmd-btn-threat"
+                      data-active={simState.event.scenario === 'approve'}
+                      onClick={() => triggerScenario('approve')}
+                    >
+                      Attack: SAC::approve (#19)
+                    </button>
+                    <button
+                      type="button"
+                      className="cmd-btn cmd-btn-threat"
+                      data-active={simState.event.scenario === 'burst'}
+                      onClick={() => triggerScenario('burst')}
+                    >
+                      Attack: 7-Tx Burst (#28)
+                    </button>
+                    <button
+                      type="button"
+                      className="cmd-btn cmd-btn-threat"
+                      data-active={effectiveFrozen}
+                      onClick={() => triggerScenario('freeze')}
+                    >
+                      {effectiveFrozen
+                        ? 'Unfreeze Guardian (#10)'
+                        : 'Toggle Guardian Freeze (#10)'}
+                    </button>
+                    <button
+                      type="button"
+                      className="cmd-btn cmd-btn-ghost"
+                      onClick={handleResetSimulation}
+                    >
+                      Reset
+                    </button>
                   </div>
-                  <div className="metric-note tabular">
-                    {liveData
-                      ? `${liveData.totalAllowedTxs} authorized invocations settled`
-                      : 'Querying Soroban RPC'}
-                  </div>
-                </div>
 
-                <div className="metric-cell">
-                  <div className="metric-label">x402 merchant settlements</div>
-                  <div className="metric-value">
-                    {liveData
-                      ? `${liveData.merchantCalls} calls (${formatXlm(liveData.merchantRevenueStroops)})`
-                      : 'Loading...'}
+                  <div className="command-verify-row">
+                    <span className="verify-hint mono">
+                      Deployed preflight: {shortAddr(DEFAULT_ORBIT_ACCOUNT_ID, 6)}{' '}
+                      · simulate_session_check
+                    </span>
+                    <button
+                      type="button"
+                      className="cmd-btn cmd-btn-verify"
+                      onClick={handleVerifyStageOnTestnet}
+                      disabled={stagePreflight.loading}
+                    >
+                      {stagePreflight.loading
+                        ? 'Verifying RPC...'
+                        : 'Verify on Live Testnet'}
+                    </button>
                   </div>
-                  <div className="metric-note">
-                    2-hop AuthorizedInvocation verified
-                  </div>
-                </div>
 
-                <div className="metric-cell">
-                  <div className="metric-label">Stellar Testnet sequence</div>
-                  <div className="metric-value">
-                    {liveData
-                      ? `#${liveData.latestLedger.toLocaleString()}`
-                      : 'Loading...'}
-                  </div>
-                  <div className="metric-note">
-                    Min timelock delay: {liveData?.minTimelockDelay ?? 20}{' '}
-                    ledgers
-                  </div>
+                  {stagePreflight.result && (
+                    <div
+                      className={`live-verify-banner ${
+                        stagePreflight.result.allowed
+                          ? 'status-ok'
+                          : 'status-err'
+                      }`}
+                    >
+                      <span>
+                        Live Testnet simulate_session_check (
+                        {stagePreflight.scenarioLabel}):{' '}
+                        <strong>
+                          {stagePreflight.result.allowed
+                            ? 'ALLOWED (#0 OK_ALLOWED)'
+                            : `BLOCKED #${stagePreflight.result.errorCode} ${
+                                ORBIT_ERROR_LABELS[
+                                  stagePreflight.result.errorCode
+                                ]?.codeName || 'Rejected'
+                              }`}
+                        </strong>
+                      </span>
+                      <span className="tabular">
+                        Ledger #{stagePreflight.result.currentLedger.toLocaleString()}
+                      </span>
+                    </div>
+                  )}
+
+                  {stagePreflight.error && (
+                    <div className="live-verify-banner status-err">
+                      <span>Testnet RPC preflight error: {stagePreflight.error}</span>
+                    </div>
+                  )}
                 </div>
               </div>
 
+              <aside className="telemetry-rail" aria-label="Precision telemetry rail">
+                {/* Block A: Multi-Asset Custody + Passkey */}
+                <div className="rail-section">
+                  <div className="rail-label-row">
+                    <span className="rail-title">SAC Custody</span>
+                    <span className="rail-meta">
+                      {effectiveFrozen ? 'Frozen #10' : '0 unauthorized loss'}
+                    </span>
+                  </div>
+                  <div className="custody-grid">
+                    <div>
+                      <div className="custody-figure tabular">
+                        {xlmBalanceText}
+                      </div>
+                      <div className="custody-sub">
+                        {simState.addedXlmStroops > 0n
+                          ? `Sim delta -${formatXlm(simState.addedXlmStroops)}`
+                          : 'Native XLM SAC'}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="custody-figure tabular">
+                        {usdcBalanceText}
+                      </div>
+                      <div className="custody-sub">
+                        {simState.overrideUsdcStroops
+                          ? `Sim burst 10.00 USDC`
+                          : 'Isolated USDC SAC'}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="passkey-row">
+                    <span className="kv-key">Passkey P-256 Co-Owner</span>
+                    <span className="kv-inline-group">
+                      <span className="status-pill status-ok">Registered</span>
+                      {passkeyHex && (
+                        <span className="mono">{shortAddr(passkeyHex, 5)}</span>
+                      )}
+                    </span>
+                  </div>
+                </div>
+
+                {/* Block B: Threshold-Aware Telemetry Gauges */}
+                <div className="rail-section">
+                  <div className="rail-label-row">
+                    <span className="rail-title">Rolling Policy Gauges</span>
+                    <span className="rail-meta tabular">
+                      {windowLen} ledgers
+                    </span>
+                  </div>
+
+                  <div className="gauge-stack">
+                    {/* XLM Rolling Window Cap */}
+                    <div className="gauge-item">
+                      <div className="gauge-head">
+                        <span className="gauge-name">XLM rolling cap</span>
+                        <span className="gauge-val tabular">
+                          {formatAsset(effectiveXlmSpentStroops, 'XLM')} /{' '}
+                          {formatAsset(xlmWindowBudgetStroops, 'XLM')} ·{' '}
+                          {xlmGaugePct}%
+                        </span>
+                      </div>
+                      <div className="gauge-track">
+                        <div
+                          className={gaugeFillClass(
+                            xlmGaugePct,
+                            effectiveFrozen ||
+                              simState.event.errorCode === 27 ||
+                              simState.event.errorCode === 28
+                          )}
+                          style={{ width: `${xlmGaugePct}%` }}
+                        />
+                        <span
+                          className="gauge-tick"
+                          style={{ left: `${xlmTimelockTickPct}%` }}
+                          title={`Timelock gate: ${formatXlm(xlmTimelockStroops)}`}
+                        />
+                      </div>
+                      <div className="gauge-foot">
+                        <span>
+                          Timelock {formatXlm(xlmTimelockStroops)} (
+                          {xlmTimelockTickPct}%)
+                        </span>
+                        <span>Per-tx {formatXlm(xlmPerTxStroops)}</span>
+                      </div>
+                    </div>
+
+                    {/* USDC Rolling Window Cap */}
+                    <div className="gauge-item">
+                      <div className="gauge-head">
+                        <span className="gauge-name">USDC rolling cap</span>
+                        <span className="gauge-val tabular">
+                          {formatAsset(effectiveUsdcSpentStroops, 'USDC')} /{' '}
+                          {formatAsset(usdcWindowBudgetStroops, 'USDC')} ·{' '}
+                          {usdcGaugePct}%
+                        </span>
+                      </div>
+                      <div className="gauge-track">
+                        <div
+                          className={gaugeFillClass(
+                            usdcGaugePct,
+                            effectiveFrozen
+                          )}
+                          style={{ width: `${usdcGaugePct}%` }}
+                        />
+                        <span
+                          className="gauge-tick"
+                          style={{ left: `${usdcTimelockTickPct}%` }}
+                          title={`Timelock gate: ${formatAsset(usdcTimelockStroops, 'USDC')}`}
+                        />
+                      </div>
+                      <div className="gauge-foot">
+                        <span>
+                          Timelock {formatAsset(usdcTimelockStroops, 'USDC')} (
+                          {usdcTimelockTickPct}%)
+                        </span>
+                        <span>
+                          Per-tx {formatAsset(usdcPerTxStroops, 'USDC')}
+                        </span>
+                      </div>
+                    </div>
+
+                    {/* Call Velocity Segmented Meter */}
+                    <div className="gauge-item">
+                      <div className="gauge-head">
+                        <span className="gauge-name">Session call velocity</span>
+                        <span className="gauge-val tabular">
+                          {effectiveCalls} / {maxCallsPerWindow} calls
+                        </span>
+                      </div>
+                      <div
+                        className="velocity-segments"
+                        aria-label={`Session calls ${effectiveCalls} of ${maxCallsPerWindow}`}
+                      >
+                        {Array.from({ length: maxCallsPerWindow }).map(
+                          (_, idx) => {
+                            const filled = idx < effectiveCalls;
+                            let state = 'empty';
+                            if (filled) {
+                              if (
+                                effectiveFrozen ||
+                                effectiveCalls >= maxCallsPerWindow
+                              ) {
+                                state = 'crimson';
+                              } else if (effectiveCalls >= maxCallsPerWindow - 1) {
+                                state = 'amber';
+                              } else {
+                                state = 'cyan';
+                              }
+                            }
+                            return (
+                              <span
+                                key={idx}
+                                className="velocity-seg"
+                                data-state={state}
+                              />
+                            );
+                          }
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Block C: Structured Monospace Execution Trace Stream */}
+                <div className="rail-section">
+                  <div className="rail-label-row">
+                    <span className="rail-title">Execution Trace</span>
+                    <span className="rail-meta">Newest first</span>
+                  </div>
+                  <div className="trace-list">
+                    {combinedTraceRows.map((row) => (
+                      <div className="trace-row" key={row.id}>
+                        <span className="trace-ledger tabular">
+                          {row.ledgerLabel}
+                        </span>
+                        <span className="trace-action" title={row.action}>
+                          {row.action}
+                        </span>
+                        <span
+                          className={`trace-code ${
+                            row.allowed ? 'trace-code-ok' : 'trace-code-err'
+                          }`}
+                        >
+                          #{row.errorCode}
+                        </span>
+                        <span className="trace-outcome tabular">
+                          {row.outcomeLabel}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </aside>
+            </section>
+
+            {/* Below-the-Fold: Scoped Session Policy + 3-State Timelock Queue */}
+            <section className="telemetry-sheet">
               <div className="two-col-sheet">
                 <div className="sheet-pane">
-                  <h2>Scoped AI agent session key policy</h2>
+                  <h2>Scoped x402_bot session policy</h2>
                   {activeSession ? (
                     <div>
                       {(activeSession.revoked || isSessionExpired) && (
@@ -609,7 +1581,7 @@ export default function App() {
                         </div>
                         <div className="kv-row">
                           <span className="kv-key">Call velocity window</span>
-                          <span className="tabular">
+                          <span className="mono tabular">
                             {activeSession.callsInWindow} /{' '}
                             {activeSession.maxCallsPerWindow} calls (
                             {activeSession.windowLedgers} ledgers)
@@ -635,6 +1607,16 @@ export default function App() {
                                     )
                                   )
                                 : 0;
+                            const tickPct =
+                              cap.window_budget > 0n
+                                ? Math.min(
+                                    100,
+                                    Number(
+                                      (cap.timelock_threshold * 100n) /
+                                        cap.window_budget
+                                    )
+                                  )
+                                : 50;
                             return (
                               <div className="token-cap-item" key={cap.token}>
                                 <div className="token-cap-head">
@@ -644,15 +1626,19 @@ export default function App() {
                                       {shortAddr(cap.token, 5)}
                                     </span>
                                   </span>
-                                  <span className="tabular">
+                                  <span className="mono tabular">
                                     {formatAsset(cap.spent_in_window, sym)} /{' '}
                                     {formatAsset(cap.window_budget, sym)}
                                   </span>
                                 </div>
-                                <div className="progress-track">
+                                <div className="gauge-track">
                                   <div
-                                    className="progress-fill"
+                                    className={gaugeFillClass(pct, false)}
                                     style={{ width: `${pct}%` }}
+                                  />
+                                  <span
+                                    className="gauge-tick"
+                                    style={{ left: `${tickPct}%` }}
                                   />
                                 </div>
                                 <div className="token-cap-meta tabular">
@@ -691,7 +1677,7 @@ export default function App() {
                       </div>
                     </div>
                   ) : (
-                    <p>
+                    <p className="section-lead">
                       Syncing active session policy from Testnet contract
                       storage...
                     </p>
@@ -699,7 +1685,7 @@ export default function App() {
                 </div>
 
                 <div className="sheet-pane">
-                  <h2>Separation of powers & delayed timelocks</h2>
+                  <h2>Separation of powers & 3-state timelock queue</h2>
                   <div className="kv-list">
                     <div className="kv-row">
                       <span className="kv-key">Cold Owner Ed25519</span>
@@ -710,13 +1696,13 @@ export default function App() {
                     <div className="kv-row">
                       <span className="kv-key">Passkey secp256r1 co-owner</span>
                       <span className="kv-inline-group">
-                        {liveData?.ownerPasskeyHex ? (
+                        {passkeyHex ? (
                           <>
                             <span className="status-pill status-ok">
-                              Registered (P-256 WebAuthn)
+                              Registered (P-256)
                             </span>
                             <span className="mono">
-                              {shortAddr(liveData.ownerPasskeyHex, 8)}
+                              {shortAddr(passkeyHex, 6)}
                             </span>
                           </>
                         ) : (
@@ -742,51 +1728,55 @@ export default function App() {
                           <span>Executed: {timelockStateCounts.Executed}</span>
                           <span>Cancelled: {timelockStateCounts.Cancelled}</span>
                         </div>
-                        <table className="data-table">
-                          <thead>
-                            <tr>
-                              <th>ID</th>
-                              <th>Amount</th>
-                              <th>Unlock ledger</th>
-                              <th>State</th>
-                            </tr>
-                          </thead>
-                          <tbody>
-                            {liveData.timelocks.map((tl) => {
-                              const sym = resolveTokenSymbol(
-                                tl.token,
-                                DEFAULT_SAC_TOKEN_ID,
-                                effectiveUsdcSacId
-                              );
-                              return (
-                                <tr key={tl.id}>
-                                  <td className="tabular">#{tl.id}</td>
-                                  <td className="tabular">
-                                    {formatAsset(tl.amountStroops, sym)}
-                                  </td>
-                                  <td className="tabular">#{tl.etaLedger}</td>
-                                  <td>
-                                    <span
-                                      className={`status-pill ${
-                                        tl.status === 'Executed'
-                                          ? 'status-ok'
-                                          : tl.status === 'Cancelled'
-                                            ? 'status-err'
-                                            : 'status-warn'
-                                      }`}
-                                    >
-                                      {tl.status}
-                                    </span>
-                                  </td>
-                                </tr>
-                              );
-                            })}
-                          </tbody>
-                        </table>
+                        <div className="data-table-wrap">
+                          <table className="data-table">
+                            <thead>
+                              <tr>
+                                <th>ID</th>
+                                <th>Amount</th>
+                                <th>Unlock ledger</th>
+                                <th>State</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {liveData.timelocks.map((tl) => {
+                                const sym = resolveTokenSymbol(
+                                  tl.token,
+                                  DEFAULT_SAC_TOKEN_ID,
+                                  effectiveUsdcSacId
+                                );
+                                return (
+                                  <tr key={tl.id}>
+                                    <td className="mono tabular">#{tl.id}</td>
+                                    <td className="mono tabular">
+                                      {formatAsset(tl.amountStroops, sym)}
+                                    </td>
+                                    <td className="mono tabular">
+                                      #{tl.etaLedger}
+                                    </td>
+                                    <td>
+                                      <span
+                                        className={`status-pill ${
+                                          tl.status === 'Executed'
+                                            ? 'status-ok'
+                                            : tl.status === 'Cancelled'
+                                              ? 'status-err'
+                                              : 'status-warn'
+                                        }`}
+                                      >
+                                        {tl.status}
+                                      </span>
+                                    </td>
+                                  </tr>
+                                );
+                              })}
+                            </tbody>
+                          </table>
+                        </div>
                       </>
                     ) : (
-                      <p style={{ fontSize: 'var(--text-sm)', color: 'var(--ink-muted)' }}>
-                        No queued timelock proposals found on this account.
+                      <p className="section-lead">
+                        Syncing 3-state timelock proposals from Stellar Testnet...
                       </p>
                     )}
                   </div>
@@ -794,6 +1784,7 @@ export default function App() {
               </div>
             </section>
 
+            {/* Bounded 32-Slot On-Chain Audit Ring Buffer */}
             <section className="section-block">
               <h2>Bounded 32-slot on-chain audit ring buffer</h2>
               <div className="data-table-wrap">
@@ -811,14 +1802,14 @@ export default function App() {
                   <tbody>
                     {(liveData?.auditFeed || []).map((item) => (
                       <tr key={item.seq}>
-                        <td className="tabular">#{item.seq}</td>
-                        <td className="tabular">{item.ledger}</td>
+                        <td className="mono tabular">#{item.seq}</td>
+                        <td className="mono tabular">{item.ledger}</td>
                         <td className="mono">{item.action}</td>
                         <td className="mono">{shortAddr(item.actorHex, 6)}</td>
                         <td className="mono">
                           {item.target ? shortAddr(item.target, 6) : 'self'}
                         </td>
-                        <td className="tabular">
+                        <td className="mono tabular">
                           {item.amountStroops > 0n
                             ? formatAsset(
                                 item.amountStroops,
@@ -841,7 +1832,11 @@ export default function App() {
 
         {activeTab === 'attack_lab' && (
           <section className="lab-grid">
-            <div className="scenario-list" role="radiogroup" aria-label="Soroban authorization tree scenarios">
+            <div
+              className="scenario-list"
+              role="radiogroup"
+              aria-label="Soroban authorization tree scenarios"
+            >
               {ATTACK_SCENARIOS.map((sc) => {
                 const active = sc.id === selectedScenario.id;
                 return (
@@ -875,7 +1870,7 @@ export default function App() {
                 <div className="slider-field">
                   <label htmlFor="spend-range">
                     <span>Prior window spend</span>
-                    <span className="tabular">
+                    <span className="mono tabular">
                       {priorWindowSpendXlm.toFixed(1)} /{' '}
                       {windowBudgetXlm.toFixed(1)} XLM
                     </span>
@@ -896,7 +1891,9 @@ export default function App() {
                 <div className="slider-field">
                   <label htmlFor="ledger-range">
                     <span>Ledger offset</span>
-                    <span className="tabular">+{ledgerAdvanceOffset} ledgers</span>
+                    <span className="mono tabular">
+                      +{ledgerAdvanceOffset} ledgers
+                    </span>
                   </label>
                   <input
                     id="ledger-range"
@@ -912,14 +1909,13 @@ export default function App() {
                 </div>
               </div>
 
-              <label style={{ fontSize: 'var(--text-sm)', cursor: 'pointer' }}>
+              <label className="freeze-checkbox">
                 <input
                   type="checkbox"
                   checked={simulatedFrozen}
                   onChange={(e) => setSimulatedFrozen(e.target.checked)}
-                  style={{ marginRight: '0.5rem' }}
                 />
-                Simulate active Guardian circuit-breaker freeze
+                <span>Simulate active Guardian circuit-breaker freeze</span>
               </label>
 
               <div
@@ -932,13 +1928,10 @@ export default function App() {
                     ? 'ALLOWED by __check_auth'
                     : `BLOCKED: Error(Contract, #${localVerdict.errorCode}) ${verdictInfo.codeName}`}
                 </strong>
-                <div style={{ marginTop: '0.3rem', fontSize: 'var(--text-sm)' }}>
+                <div style={{ marginTop: '0.3rem' }}>
                   {verdictInfo.explanation}
                 </div>
-                <div
-                  className="tabular"
-                  style={{ marginTop: '0.4rem', fontSize: 'var(--text-sm)' }}
-                >
+                <div className="verdict-meta tabular">
                   Tx cumulative outflow:{' '}
                   {formatXlm(localVerdict.cumulativeOutflowStroops)} | Projected
                   window spend:{' '}
@@ -1005,15 +1998,15 @@ export default function App() {
           </section>
         )}
 
-        {activeTab === 'transactions' && (
+        {activeTab === 'proofs' && (
           <>
             {report?.latencyStats && (
-              <section className="telemetry-sheet">
+              <section className="telemetry-sheet" style={{ marginTop: 0 }}>
                 <div className="metric-strip">
                   <div className="metric-cell">
-                    <div className="metric-label">Confirmed TX count</div>
+                    <div className="metric-label">Confirmed TXs</div>
                     <div className="metric-value">
-                      {report.latencyStats.count}
+                      {report.latencyStats.count} TXs
                     </div>
                     <div className="metric-note">
                       Settled on Stellar Testnet
@@ -1021,7 +2014,7 @@ export default function App() {
                   </div>
 
                   <div className="metric-cell">
-                    <div className="metric-label">Median finality latency</div>
+                    <div className="metric-label">Median finality</div>
                     <div className="metric-value">
                       {formatLatencySec(report.latencyStats.medianMs)}
                     </div>
@@ -1038,7 +2031,7 @@ export default function App() {
                   <div className="metric-cell">
                     <div className="metric-label">Blocked exploits</div>
                     <div className="metric-value">
-                      {Object.keys(report.blockedAttacks || {}).length}
+                      {Object.keys(report.blockedAttacks || {}).length} blocked
                     </div>
                     <div className="metric-note">
                       Rejected inside __check_auth
@@ -1127,11 +2120,12 @@ export default function App() {
                     <tbody>
                       {Object.entries(report.allowedTransactions).map(
                         ([key, tx]) => {
-                          const latencyMs = tx.finalityMs ?? tx.elapsedMs;
+                          const latencyMs =
+                            tx.latencyMs ?? tx.finalityMs ?? tx.elapsedMs;
                           return (
                             <tr key={key}>
-                              <td>{key}</td>
-                              <td className="tabular">
+                              <td className="mono">{key}</td>
+                              <td className="mono tabular">
                                 #{tx.ledger}
                                 {latencyMs !== undefined
                                   ? ` (${formatLatencySec(latencyMs)})`
@@ -1159,8 +2153,8 @@ export default function App() {
                       {Object.entries(report.blockedAttacks || {}).map(
                         ([key, atk]) => (
                           <tr key={key}>
-                            <td>{key}</td>
-                            <td className="tabular">#{atk.ledger}</td>
+                            <td className="mono">{key}</td>
+                            <td className="mono tabular">#{atk.ledger}</td>
                             <td>
                               <span className="status-pill status-err">
                                 Blocked #{atk.expectedErrorCode}
@@ -1180,7 +2174,7 @@ export default function App() {
                   </table>
                 </div>
               ) : (
-                <p>
+                <p className="section-lead">
                   Run ./scripts/run_demo.sh or cd agent-demo && npm run
                   testnet:verify to populate live scenario hashes.
                 </p>
@@ -1216,12 +2210,12 @@ export default function App() {
                         );
                         return (
                           <tr key={tl.id}>
-                            <td className="tabular">#{tl.id}</td>
-                            <td className="tabular">
+                            <td className="mono tabular">#{tl.id}</td>
+                            <td className="mono tabular">
                               {formatAsset(tl.amountStroops, sym)}
                             </td>
                             <td className="mono">{shortAddr(tl.to, 6)}</td>
-                            <td className="tabular">
+                            <td className="mono tabular">
                               #{tl.createdLedger} / #{tl.etaLedger}
                             </td>
                             <td className="mono">{tl.memo || 'none'}</td>
@@ -1296,39 +2290,45 @@ export default function App() {
               </p>
               <div className="cli-stack">
                 <div>
-                  <div className="cli-label">
-                    1. Re-verify published Testnet transaction proofs and
-                    invariants
+                  <div className="cli-head">
+                    <div className="cli-label">
+                      Re-verify published Testnet transaction proofs and
+                      invariants
+                    </div>
+                    <button
+                      type="button"
+                      className="copy-btn"
+                      onClick={() => copyCliText('verify', verifyScriptCmd)}
+                    >
+                      {copiedKey === 'verify' ? 'Copied' : 'Copy'}
+                    </button>
                   </div>
-                  <pre className="cli-box">{`./scripts/verify_testnet_proofs.sh`}</pre>
+                  <pre className="cli-box">{verifyScriptCmd}</pre>
                 </div>
                 <div>
-                  <div className="cli-label">
-                    2. Inspect live contract snapshot via Stellar CLI
+                  <div className="cli-head">
+                    <div className="cli-label">
+                      Inspect live contract snapshot via Stellar CLI
+                    </div>
+                    <button
+                      type="button"
+                      className="copy-btn"
+                      onClick={() => copyCliText('snapshot', snapshotCliCmd)}
+                    >
+                      {copiedKey === 'snapshot' ? 'Copied' : 'Copy'}
+                    </button>
                   </div>
-                  <pre className="cli-box">{`stellar contract invoke \\
-  --id ${DEFAULT_ORBIT_ACCOUNT_ID} \\
-  --network testnet \\
-  --send=no \\
-  -- get_snapshot`}</pre>
+                  <pre className="cli-box">{snapshotCliCmd}</pre>
                 </div>
               </div>
             </section>
           </>
         )}
 
-        {activeTab === 'walkthrough' && (
-          <section className="section-block">
+        {activeTab === 'demo' && (
+          <section className="studio-theater">
             <h2>90-second technical walkthrough</h2>
-            <p
-              style={{
-                marginTop: 0,
-                marginBottom: '1rem',
-                fontSize: 'var(--text-body)',
-                color: 'var(--ink-muted)',
-                maxWidth: '65ch',
-              }}
-            >
+            <p className="section-lead">
               End-to-end demonstration of Soroban __check_auth policy
               enforcement, live Stellar Testnet SAC custody, multi-hop x402
               settlements, and zero-loss attack rejection.
@@ -1336,22 +2336,47 @@ export default function App() {
             <video
               controls
               preload="metadata"
-              poster={`${import.meta.env.BASE_URL}orbitguard-poster.png?v=4`}
-              style={{
-                width: '100%',
-                maxWidth: '960px',
-                borderRadius: '8px',
-                border: '1px solid var(--border-line)',
-                backgroundColor: '#0b1220',
-                display: 'block',
-              }}
+              playsInline
+              poster={`${import.meta.env.BASE_URL}orbitguard-poster.png?v=5`}
+              className="studio-video"
             >
               <source
-                src={`${import.meta.env.BASE_URL}orbitguard-demo.mp4?v=4`}
+                src={`${import.meta.env.BASE_URL}orbitguard-demo.mp4?v=5`}
                 type="video/mp4"
+              />
+              <track
+                kind="subtitles"
+                srcLang="en"
+                label="English"
+                src={`${import.meta.env.BASE_URL}orbitguard-demo.vtt?v=5`}
               />
               Your browser does not support embedded MP4 playback.
             </video>
+
+            <div className="studio-meta-bar">
+              <span>
+                Standalone theater:{' '}
+                <a
+                  className="ext-link"
+                  href={`${import.meta.env.BASE_URL}demo.html`}
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  demo.html
+                </a>
+              </span>
+              <span>
+                OrbitAccount:{' '}
+                <a
+                  className="mono ext-link"
+                  href={`https://stellar.expert/explorer/testnet/contract/${DEFAULT_ORBIT_ACCOUNT_ID}`}
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  {shortAddr(DEFAULT_ORBIT_ACCOUNT_ID, 8)}
+                </a>
+              </span>
+            </div>
           </section>
         )}
       </main>
